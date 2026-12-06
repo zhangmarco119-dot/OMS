@@ -292,7 +292,7 @@ export function ScheduleBoardPage() {
       backTo="/app/workbench"
       contentGapClassName="gap-3.5"
       eyebrow="门店排班"
-      title="排班信息公示"
+      title="排班公示"
     >
       {/* Top Toolbar */}
       <SectionCard className="space-y-3">

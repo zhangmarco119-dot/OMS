@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { PageShell } from '../components/layout/PageShell';
 import { IconButton } from '../components/ui/Actions';
-import { EmptyState, ErrorState, FeedbackBanner, LoadingState, StatusBadge } from '../components/ui/Feedback';
+import { ErrorState, FeedbackBanner, LoadingState, StatusBadge } from '../components/ui/Feedback';
 import { SegmentedControl } from '../components/ui/FormField';
 import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
@@ -103,6 +103,16 @@ const shiftColorClasses = (shiftName: string, isRest: boolean) => {
     name: 'text-slate-900',
   };
 };
+
+const addIsoDays = (isoDate: string, delta: number) => {
+  const base = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(base)) return isoDate;
+  return new Date(base + delta * 86_400_000).toISOString().slice(0, 10);
+};
+
+const buildIsoDateRange = (startIso: string, count: number) => (
+  Array.from({ length: Math.max(1, count) }, (_, index) => addIsoDays(startIso, index))
+);
 
 const formatDayParts = (isoDate: string, today: string) => {
   const date = new Date(`${isoDate}T12:00:00+08:00`);
@@ -237,25 +247,34 @@ export function ScheduleBoardPage() {
     }
   };
 
-  const matrixMembers = useMemo(() => {
+  const visibleDays = useMemo<ScheduleBoardDay[]>(() => {
     if (!board) return [];
+    const startDate = board.fromDate || board.today;
+    if (!startDate) return board.days;
+    const byDate = new Map(board.days.map((day) => [day.date, day]));
+    const furthestScheduled = board.days.reduce((latest, day) => (day.date > latest ? day.date : latest), startDate);
+    const scheduledSpan = Math.round((Date.parse(`${furthestScheduled}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000) + 1;
+    const targetSpan = Math.min(14, Math.max(7, isAdmin ? syncSettings.lookaheadDays : 7, scheduledSpan));
+    return buildIsoDateRange(startDate, targetSpan).map((date) => byDate.get(date) ?? { date, entries: [] });
+  }, [board, isAdmin, syncSettings.lookaheadDays]);
+
+  const matrixMembers = useMemo(() => {
     const names = new Set<string>();
-    for (const member of board.members) names.add(member.employeeName);
-    for (const day of board.days) {
+    for (const day of visibleDays) {
       for (const entry of day.entries) names.add(entry.employeeName);
     }
     return [...names].sort((left, right) => left.localeCompare(right, 'zh-CN'));
-  }, [board]);
+  }, [visibleDays]);
 
   const entryLookup = useMemo(() => {
     const map = new Map<string, { isRest: boolean; shiftName: string }>();
-    for (const day of board?.days ?? []) {
+    for (const day of visibleDays) {
       for (const entry of day.entries) {
         map.set(`${entry.employeeName}|${day.date}`, { isRest: entry.isRest, shiftName: entry.shiftName });
       }
     }
     return map;
-  }, [board]);
+  }, [visibleDays]);
 
   const selectedStore = useMemo(
     () => board?.stores.find((store) => store.id === board.selectedStoreId) ?? null,
@@ -457,32 +476,23 @@ export function ScheduleBoardPage() {
       {status === 'loading' ? <LoadingState label="正在加载排班信息" /> : null}
 
       {status === 'ready' && board ? (
-        board.days.length === 0 ? (
-          <EmptyState
-            action={isAdmin ? (
-              <button className="ui-button-primary" disabled={syncing} onClick={() => void handleSync(false)} type="button">
-                <RefreshCw aria-hidden="true" className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? '正在同步钉钉排班' : '立即同步排班'}
-              </button>
-            ) : undefined}
-            description="当天及未来日期暂未查询到已发布的排班计划，后台将在管理员设定的周期内自动同步公示。"
-            icon={CalendarDays}
-            title="暂无已发布排班"
-          />
-        ) : viewMode === 'daily' ? (
+        viewMode === 'daily' ? (
           <div className="space-y-3">
             {/* Quick Date Strip */}
-            {board.days.length > 1 ? (
+            {visibleDays.length > 1 ? (
               <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {board.days.map((day) => {
+                {visibleDays.map((day) => {
                   const info = formatDayParts(day.date, board.today);
                   const isToday = day.date === board.today;
+                  const hasSchedule = day.entries.length > 0;
                   return (
                     <a
                       className={`ui-interactive inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold ${
                         isToday
                           ? 'border-brand-600 bg-brand-600 text-white shadow-sm'
-                          : 'border-slate-200/90 bg-white text-slate-700 hover:border-brand-200 hover:bg-brand-50/60'
+                          : hasSchedule
+                            ? 'border-slate-200/90 bg-white text-slate-700 hover:border-brand-200 hover:bg-brand-50/60'
+                            : 'border-dashed border-slate-200 bg-slate-50/80 text-slate-400 hover:border-slate-300 hover:text-slate-600'
                       }`}
                       href={`#schedule-day-${day.date}`}
                       key={day.date}
@@ -496,7 +506,7 @@ export function ScheduleBoardPage() {
             ) : null}
 
             {/* Daily Cards */}
-            {board.days.map((day) => (
+            {visibleDays.map((day) => (
               <ScheduleDayCard day={day} key={day.date} today={board.today} />
             ))}
           </div>
@@ -510,17 +520,18 @@ export function ScheduleBoardPage() {
                     <th className="sticky left-0 z-10 min-w-[84px] border-r border-slate-200/80 bg-slate-50 px-3.5 py-3 text-xs font-bold text-slate-600">
                       姓名
                     </th>
-                    {board.days.map((day) => {
+                    {visibleDays.map((day) => {
                       const info = formatDayParts(day.date, board.today);
                       const isToday = day.date === board.today;
+                      const hasSchedule = day.entries.length > 0;
                       return (
                         <th
-                          className={`min-w-[72px] px-2.5 py-2.5 text-center text-xs font-bold ${isToday ? 'bg-brand-50/80 text-brand-700' : 'text-slate-600'}`}
+                          className={`min-w-[74px] px-2.5 py-2.5 text-center text-xs font-bold ${isToday ? 'bg-brand-50/80 text-brand-700' : 'text-slate-600'}`}
                           key={day.date}
                         >
                           <div className="tabular-nums">{info.compactDate}</div>
                           <div className={`mt-0.5 text-[11px] font-semibold ${isToday ? 'text-brand-600' : 'text-slate-400'}`}>
-                            {info.relative ?? info.weekday}
+                            {hasSchedule ? (info.relative ?? info.weekday) : '未排班'}
                           </div>
                         </th>
                       );
@@ -528,32 +539,40 @@ export function ScheduleBoardPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {matrixMembers.map((employeeName) => (
-                    <tr className="hover:bg-slate-50/60" key={employeeName}>
-                      <td className="sticky left-0 z-10 whitespace-nowrap border-r border-slate-200/80 bg-white px-3.5 py-3 text-sm font-bold text-slate-900">
-                        {employeeName}
+                  {matrixMembers.length === 0 ? (
+                    <tr>
+                      <td className="px-4 py-8 text-center text-xs font-medium text-slate-400" colSpan={visibleDays.length + 1}>
+                        当前查看的日期均还未排班
                       </td>
-                      {board.days.map((day) => {
-                        const cell = entryLookup.get(`${employeeName}|${day.date}`);
-                        const isToday = day.date === board.today;
-                        if (!cell) {
+                    </tr>
+                  ) : (
+                    matrixMembers.map((employeeName) => (
+                      <tr className="hover:bg-slate-50/60" key={employeeName}>
+                        <td className="sticky left-0 z-10 whitespace-nowrap border-r border-slate-200/80 bg-white px-3.5 py-3 text-sm font-bold text-slate-900">
+                          {employeeName}
+                        </td>
+                        {visibleDays.map((day) => {
+                          const cell = entryLookup.get(`${employeeName}|${day.date}`);
+                          const isToday = day.date === board.today;
+                          if (!cell) {
+                            return (
+                              <td className={`px-2 py-2.5 text-center text-xs text-slate-300 ${isToday ? 'bg-brand-50/25' : ''}`} key={day.date}>
+                                —
+                              </td>
+                            );
+                          }
+                          const style = shiftColorClasses(cell.shiftName, cell.isRest);
                           return (
-                            <td className={`px-2 py-2.5 text-center text-xs text-slate-300 ${isToday ? 'bg-brand-50/25' : ''}`} key={day.date}>
-                              —
+                            <td className={`px-2 py-2.5 text-center ${isToday ? 'bg-brand-50/25' : ''}`} key={day.date}>
+                              <span className={`inline-flex min-w-[44px] justify-center rounded-lg border px-2 py-1 text-xs font-bold ${style.badge}`}>
+                                {cell.shiftName}
+                              </span>
                             </td>
                           );
-                        }
-                        const style = shiftColorClasses(cell.shiftName, cell.isRest);
-                        return (
-                          <td className={`px-2 py-2.5 text-center ${isToday ? 'bg-brand-50/25' : ''}`} key={day.date}>
-                            <span className={`inline-flex min-w-[44px] justify-center rounded-lg border px-2 py-1 text-xs font-bold ${style.badge}`}>
-                              {cell.shiftName}
-                            </span>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
+                        })}
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -569,42 +588,58 @@ function ScheduleDayCard({ day, today }: { day: ScheduleBoardDay; today: string 
   const isToday = day.date === today;
   const workingEntries = day.entries.filter((entry) => !entry.isRest && entry.shiftName !== '休息');
   const restEntries = day.entries.filter((entry) => entry.isRest || entry.shiftName === '休息');
+  const hasSchedule = day.entries.length > 0;
 
   return (
     <SectionCard
-      className={`scroll-mt-4 ${isToday ? 'border-brand-300/90 ring-1 ring-brand-100' : ''}`}
+      className={`scroll-mt-4 ${
+        isToday
+          ? 'border-brand-300/90 ring-1 ring-brand-100'
+          : hasSchedule
+            ? ''
+            : 'border-dashed border-slate-200/90 bg-slate-50/40'
+      }`}
       id={`schedule-day-${day.date}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${hasSchedule ? 'border-b border-slate-100 pb-3' : ''}`}>
         <div className="flex items-center gap-2">
-          <h2 className="text-base font-bold tabular-nums text-slate-900">
+          <h2 className={`text-base font-bold tabular-nums ${hasSchedule || isToday ? 'text-slate-900' : 'text-slate-600'}`}>
             {info.shortDate} · {info.weekday}
           </h2>
           {info.relative ? (
             <StatusBadge tone={isToday ? 'success' : 'info'}>{info.relative}</StatusBadge>
           ) : null}
         </div>
-        <span className="text-xs font-semibold tabular-nums text-slate-500">
-          排班 {workingEntries.length} 人{restEntries.length > 0 ? ` · 休息 ${restEntries.length} 人` : ''}
-        </span>
+        {hasSchedule ? (
+          <span className="text-xs font-semibold tabular-nums text-slate-500">
+            排班 {workingEntries.length} 人{restEntries.length > 0 ? ` · 休息 ${restEntries.length} 人` : ''}
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">
+            <CalendarDays aria-hidden="true" className="h-3 w-3" />
+            还未排班
+          </span>
+        )}
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {[...workingEntries, ...restEntries].map((entry) => {
-          const style = shiftColorClasses(entry.shiftName, entry.isRest);
-          return (
-            <div
-              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${style.card}`}
-              key={`${day.date}-${entry.employeeName}`}
-            >
-              <span className={`min-w-0 truncate text-sm font-bold ${style.name}`}>{entry.employeeName}</span>
-              <span className={`shrink-0 rounded-lg border px-2 py-0.5 text-xs font-bold ${style.badge}`}>
-                {entry.shiftName}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      {hasSchedule ? (
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {[...workingEntries, ...restEntries].map((entry) => {
+            const style = shiftColorClasses(entry.shiftName, entry.isRest);
+            return (
+              <div
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${style.card}`}
+                key={`${day.date}-${entry.employeeName}`}
+              >
+                <span className={`min-w-0 truncate text-sm font-bold ${style.name}`}>{entry.employeeName}</span>
+                <span className={`shrink-0 rounded-lg border px-2 py-0.5 text-xs font-bold ${style.badge}`}>
+                  {entry.shiftName}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
     </SectionCard>
   );
 }

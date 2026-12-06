@@ -43,6 +43,7 @@ const sampleBoard = {
   members: [
     { employeeName: '李天欣', groupName: '五道口宝珠奶酪' },
     { employeeName: '李荣妹', groupName: '五道口宝珠奶酪' },
+    { employeeName: '李荣珊', groupName: '五道口宝珠奶酪' },
     { employeeName: '谢中旭', groupName: '五道口宝珠奶酪' },
     { employeeName: '魏泽安', groupName: '五道口宝珠奶酪' },
   ],
@@ -94,12 +95,19 @@ describe('ScheduleBoardPage', () => {
     expect(screen.getByText('A')).toBeInTheDocument();
     expect(screen.getByText('D')).toBeInTheDocument();
     expect(screen.getByText('李荣妹')).toBeInTheDocument();
+    // Unscheduled member 李荣珊 must not appear on days or matrix
+    expect(screen.queryByText('李荣珊')).not.toBeInTheDocument();
+    // Unscheduled future dates are still viewable and labeled 还未排班
+    expect(screen.getByText('12月8日 · 周二')).toBeInTheDocument();
+    expect(screen.getAllByText('还未排班').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /同步周期设置/ })).not.toBeInTheDocument();
     expect(loadScheduleBoardSyncSettings).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('tab', { name: '排班总表' }));
     expect(screen.getByRole('table')).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '姓名' })).toBeInTheDocument();
+    expect(screen.queryByText('李荣珊')).not.toBeInTheDocument();
+    expect(screen.getAllByText('未排班').length).toBeGreaterThan(0);
   });
 
   it('hides admin sync cycle settings from managers while showing the schedule board', async () => {

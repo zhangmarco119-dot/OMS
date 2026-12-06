@@ -10,7 +10,7 @@ import {
 import { DingTalkClient, resetDingTalkTokenCacheForTests } from './dingtalk-client';
 
 describe('schedule-board normalization', () => {
-  it('maps class_id to DingTalk shift names and marks unscheduled in-group members as rest only on published days', () => {
+  it('omits unscheduled employees while keeping explicit rest shifts and mapped shift names', () => {
     const classes = parseShiftDefinitions([
       {
         class_id: 1458057262,
@@ -32,12 +32,14 @@ describe('schedule-board normalization', () => {
         { corpId: 'corp-1', dingtalkUserId: 'u1', employeeName: '魏泽安', groupId: '1418356593', groupName: '五道口宝珠奶酪', inGroup: true, profileId: 'p1', storeId: 's1' },
         { corpId: 'corp-1', dingtalkUserId: 'u2', employeeName: '谢中旭', groupId: '1418356593', groupName: '五道口宝珠奶酪', inGroup: true, profileId: 'p2', storeId: 's1' },
         { corpId: 'corp-1', dingtalkUserId: 'u3', employeeName: '李荣妹', groupId: '1418356593', groupName: '五道口宝珠奶酪', inGroup: true, profileId: 'p3', storeId: 's1' },
+        { corpId: 'corp-1', dingtalkUserId: 'u5', employeeName: '李荣珊', groupId: '1418356593', groupName: '五道口宝珠奶酪', inGroup: true, profileId: 'p5', storeId: 's1' },
         { corpId: 'corp-1', dingtalkUserId: 'u4', employeeName: '非考勤组人员', groupId: '', groupName: '', inGroup: false, profileId: null, storeId: 's1' },
       ],
       rawSchedules: [
         { check_type: 'OnDuty', class_id: 1458057262, group_id: 1418356593, plan_check_time: '2026-12-06 09:00:00', userid: 'u1', workDate: '2026-12-06' },
         { check_type: 'OffDuty', class_id: 1458057262, group_id: 1418356593, plan_check_time: '2026-12-06 19:00:00', userid: 'u1', workDate: '2026-12-06' },
         { check_type: 'OnDuty', class_id: 1455485758, group_id: 1418356593, plan_check_time: '2026-12-06 12:00:00', userid: 'u2', workDate: '2026-12-06' },
+        { group_id: 1418356593, is_rest: 'Y', userid: 'u3', workDate: '2026-12-06' },
         { check_type: 'OnDuty', class_id: 1455485758, group_id: 1418356593, plan_check_time: '2026-12-06 12:00:00', userid: 'u4', workDate: '2026-12-06' },
       ],
       shiftNameById: shiftMap,
@@ -52,6 +54,9 @@ describe('schedule-board normalization', () => {
       expect.objectContaining({ employeeName: '谢中旭', isRest: false, scheduleDate: '2026-12-06', shiftName: 'D' }),
       expect.objectContaining({ employeeName: '李荣妹', isRest: true, scheduleDate: '2026-12-06', shiftName: '休息' }),
     ]);
+    // Unscheduled member u5 (李荣珊) and out-of-group member u4 must not appear
+    expect(result.entries.some((entry) => entry.employeeName === '李荣珊')).toBe(false);
+    expect(result.entries.some((entry) => entry.employeeName === '非考勤组人员')).toBe(false);
   });
 
   it('falls back to planned check time range if class_id is absent from the shift map', () => {

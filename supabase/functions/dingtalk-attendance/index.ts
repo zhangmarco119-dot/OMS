@@ -387,6 +387,24 @@ Deno.serve(async (request) => {
           if (error) throw new Error(error.message);
         }
 
+        // Remove stale or previously unscheduled employee rows on scheduled dates.
+        for (const scheduledDate of built.scheduledDates) {
+          const activeUserIdsForDay = new Set(
+            built.entries.filter((entry) => entry.scheduleDate === scheduledDate).map((entry) => entry.dingtalkUserId),
+          );
+          const { data: existingDayRows } = await adminClient.from('attendance_schedule_entries')
+            .select('id,dingtalk_user_id')
+            .eq('corp_id', corpId)
+            .eq('store_id', storeId)
+            .eq('schedule_date', scheduledDate);
+          const staleIds = (existingDayRows ?? [])
+            .filter((row) => !activeUserIdsForDay.has(row.dingtalk_user_id))
+            .map((row) => row.id);
+          for (const ids of chunk(staleIds, 100)) {
+            await adminClient.from('attendance_schedule_entries').delete().in('id', ids);
+          }
+        }
+
         if (built.unscheduledDates.length) {
           await adminClient.from('attendance_schedule_entries')
             .delete()

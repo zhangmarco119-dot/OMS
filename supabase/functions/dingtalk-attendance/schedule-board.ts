@@ -200,20 +200,7 @@ export const buildScheduleBoardEntries = (input: {
       for (const member of groupMembers) {
         const userRows = userRowsMap.get(member.dingtalkUserId) ?? [];
         if (userRows.length === 0) {
-          entries.push({
-            corpId: input.corpId,
-            dingtalkUserId: member.dingtalkUserId,
-            employeeName: member.employeeName,
-            groupId: member.groupId,
-            groupName: member.groupName,
-            isRest: true,
-            profileId: member.profileId,
-            scheduleDate: date,
-            shiftId: null,
-            shiftName: '休息',
-            storeId: input.storeId,
-            syncedAt: input.syncedAt,
-          });
+          // Do not fabricate rest rows for employees who were not scheduled on this date.
           continue;
         }
 
@@ -231,7 +218,7 @@ export const buildScheduleBoardEntries = (input: {
           shiftName = onClock && offClock ? `${onClock}-${offClock}` : '已排班';
         }
 
-        const isRest = explicitRest || shiftName === '休息';
+        const isRest = explicitRest || shiftName === '休息' || shiftName === '休';
         entries.push({
           corpId: input.corpId,
           dingtalkUserId: member.dingtalkUserId,

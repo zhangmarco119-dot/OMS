@@ -1,4 +1,5 @@
 import { eachDate, groupContiguousDates } from './incremental-plan.ts';
+import { parseShiftDefinitions, type DingTalkGroupSummary, type DingTalkShiftDefinition } from './schedule-board.ts';
 
 export interface DingTalkCredentials {
   appKey: string;
@@ -291,6 +292,44 @@ export class DingTalkClient {
       }
     }
     return schedules;
+  }
+
+  async listSimpleGroups(): Promise<DingTalkGroupSummary[]> {
+    const groups: DingTalkGroupSummary[] = [];
+    let offset = 0;
+    let hasMore = true;
+    while (hasMore) {
+      const body = await this.post('/topapi/attendance/getsimplegroups', { offset, size: 10 });
+      const result = asRecord(first(body, ['result'], {}));
+      const page = array(first(result, ['groups'], [])).map(asRecord);
+      for (const item of page) {
+        const groupId = text(first(item, ['group_id', 'groupId'], ''));
+        const groupName = text(first(item, ['group_name', 'groupName', 'name'], ''));
+        if (!groupId) continue;
+        groups.push({
+          classes: parseShiftDefinitions(first(item, ['selected_class', 'selectedClass', 'classes'], [])),
+          groupId,
+          groupName: groupName || '考勤组',
+          type: text(first(item, ['type'], '')),
+        });
+      }
+      hasMore = Boolean(first(result, ['has_more', 'hasMore'], false));
+      offset += page.length;
+      if (page.length === 0) hasMore = false;
+    }
+    return groups;
+  }
+
+  async getUserGroup(userId: string): Promise<{ classes: DingTalkShiftDefinition[]; groupId: string; groupName: string } | null> {
+    const body = await this.post('/topapi/attendance/getusergroup', { userid: userId });
+    const result = asRecord(first(body, ['result'], {}));
+    const groupId = text(first(result, ['group_id', 'groupId'], ''));
+    if (!groupId) return null;
+    return {
+      classes: parseShiftDefinitions(first(result, ['classes', 'selected_class'], [])),
+      groupId,
+      groupName: text(first(result, ['name', 'group_name', 'groupName'], '')) || '考勤组',
+    };
   }
 }
 

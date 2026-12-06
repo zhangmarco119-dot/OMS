@@ -33,6 +33,18 @@ export type Database = {
         Update: { history_available_until_day?: number; history_months?: number; id?: boolean; updated_at?: string; updated_by?: string | null };
         Relationships: [];
       };
+      attendance_group_members: {
+        Row: { checked_at: string; corp_id: string; created_at: string; dingtalk_user_id: string; employee_name: string; group_id: string; group_name: string; id: string; in_group: boolean; profile_id: string | null; store_id: string; updated_at: string };
+        Insert: { checked_at?: string; corp_id: string; created_at?: string; dingtalk_user_id: string; employee_name: string; group_id: string; group_name: string; id?: string; in_group?: boolean; profile_id?: string | null; store_id: string; updated_at?: string };
+        Update: { checked_at?: string; employee_name?: string; group_id?: string; group_name?: string; in_group?: boolean; profile_id?: string | null; updated_at?: string };
+        Relationships: [];
+      };
+      attendance_schedule_entries: {
+        Row: { corp_id: string; created_at: string; dingtalk_user_id: string; employee_name: string; group_id: string; group_name: string; id: string; is_rest: boolean; profile_id: string | null; schedule_date: string; shift_id: string | null; shift_name: string; store_id: string; synced_at: string; updated_at: string };
+        Insert: { corp_id: string; created_at?: string; dingtalk_user_id: string; employee_name: string; group_id: string; group_name: string; id?: string; is_rest?: boolean; profile_id?: string | null; schedule_date: string; shift_id?: string | null; shift_name: string; store_id: string; synced_at?: string; updated_at?: string };
+        Update: { employee_name?: string; group_id?: string; group_name?: string; is_rest?: boolean; profile_id?: string | null; shift_id?: string | null; shift_name?: string; synced_at?: string; updated_at?: string };
+        Relationships: [];
+      };
       attendance_punch_records: {
         Row: { check_type: 'on_duty' | 'off_duty' | 'unknown'; corp_id: string; created_at: string; daily_record_id: string; dingtalk_record_id: string; id: string; is_approved_correction: boolean; last_synced_at: string; location_name: string | null; location_result: string | null; profile_id: string; punch_time: string; source_type: string | null; store_id: string; time_result: string | null; updated_at: string };
         Insert: { check_type?: 'on_duty' | 'off_duty' | 'unknown'; corp_id: string; created_at?: string; daily_record_id: string; dingtalk_record_id: string; id?: string; is_approved_correction?: boolean; last_synced_at?: string; location_name?: string | null; location_result?: string | null; profile_id: string; punch_time: string; source_type?: string | null; store_id: string; time_result?: string | null; updated_at?: string };
@@ -1253,6 +1265,7 @@ export type Database = {
       save_operation_report_draft: { Args: { p_manual_values: Json; p_refund_entries: Json; p_report_id: string }; Returns: Json };
       submit_operation_report: { Args: { p_manual_values: Json; p_refund_entries: Json; p_report_id: string; p_text_report: string }; Returns: Json };
       admin_attendance_month: { Args: { p_limit?: number; p_month: string; p_offset?: number; p_search?: string; p_status?: string; p_store_id?: string | null }; Returns: Json };
+      get_public_schedule_board: { Args: { p_days?: number; p_from_date?: string | null; p_store_id?: string | null }; Returns: Json };
       complete_attendance_missing_punch_todo: { Args: { p_todo_id: string }; Returns: Json };
       confirm_my_payroll_payslip: { Args: { p_payslip_id: string }; Returns: Json };
       confirm_delegated_payroll_payslip: { Args: { p_payslip_id: string }; Returns: Json };

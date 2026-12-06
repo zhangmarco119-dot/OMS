@@ -1,4 +1,4 @@
-import { BarChart3, Bell, BookOpenCheck, Bot, CalendarClock, CircleDollarSign, ClipboardList, FileText, History, Landmark, PackageCheck, PackagePlus, ScrollText, ShoppingBag, Tags, Users } from 'lucide-react';
+import { BarChart3, Bell, BookOpenCheck, Bot, CalendarClock, CalendarDays, CircleDollarSign, ClipboardList, FileText, History, Landmark, PackageCheck, PackagePlus, ScrollText, ShoppingBag, Tags, Users } from 'lucide-react';
 import { PageShell } from '../components/layout/PageShell';
 import { FeatureCard } from '../components/ui/Surface';
 import { featureFlags } from '../config/featureFlags';
@@ -47,5 +47,6 @@ export function AppMenuPage() {
   if (isAdmin) items.push({ icon: ScrollText, label: '操作日志', note: '查看所有账号的关键业务操作记录', to: '/app/admin/operation-logs' });
   if (auth.profile?.role === 'manager') items.push({ icon: Users, label: '员工管理', note: '', to: '/app/manager/employees' });
   if (isAdmin) items.push({ icon: Bot, label: 'AI 质检试点', note: '', to: '/app/admin/ai-review' });
+  items.push({ icon: CalendarDays, label: '排班信息公示', note: '', to: '/app/schedules' });
   return <PageShell eyebrow="门店运营系统" title="工作台" contentGapClassName="gap-3"><section className="grid grid-cols-3 gap-2 sm:gap-3">{items.map((item) => <FeatureCard {...item} key={item.to} />)}</section></PageShell>;
 }

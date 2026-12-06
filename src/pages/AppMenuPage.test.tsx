@@ -78,12 +78,12 @@ describe('AppMenuPage administrator workbench', () => {
     vi.mocked(useAuth).mockReturnValue({ profile: { employment_type: 'part_time', role: 'staff' } } as ReturnType<typeof useAuth>);
     render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AppMenuPage /></MemoryRouter>);
     expect(screen.getByRole('link', { name: /兼职工时填报/ })).toHaveAttribute('href', '/app/overtime?tab=submit');
-    expect(screen.getByRole('link', { name: /排班信息公示/ })).toHaveAttribute('href', '/app/schedules');
+    expect(screen.getByRole('link', { name: /排班公示/ })).toHaveAttribute('href', '/app/schedules');
   });
 
   it.each(['admin', 'manager', 'staff'] as const)('shows the public schedule board entry to %s accounts', (role) => {
     vi.mocked(useAuth).mockReturnValue({ profile: { employment_type: 'full_time', role } } as ReturnType<typeof useAuth>);
     render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AppMenuPage /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: /排班信息公示/ })).toHaveAttribute('href', '/app/schedules');
+    expect(screen.getByRole('link', { name: /排班公示/ })).toHaveAttribute('href', '/app/schedules');
   });
 });

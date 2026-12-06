@@ -10,6 +10,14 @@ export const systemReleaseHistory: SystemRelease[] = [
   {
     date: '2026-12-06',
     highlights: [
+      '将「排班信息公示」精简为「排班公示」，避免工作台与页面标题显示截断。',
+    ],
+    title: '优化排班公示名称显示',
+    version: 'StoreHub v3.0.80',
+  },
+  {
+    date: '2026-12-06',
+    highlights: [
       '排班信息公示完整展示当天及未来日期，未排班日期可直接查看并标注「还未排班」。',
       '仅展示已排班人员（含明确排休的「休息」状态），未排班员工不再误显示为休息。',
     ],

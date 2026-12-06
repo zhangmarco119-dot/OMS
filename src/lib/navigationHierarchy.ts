@@ -150,7 +150,7 @@ export function logicalParentPath(pathname: string, role?: UserRole) {
   if (path.startsWith('/app/admin/')) return '/app/workbench';
   if ([
     '/app/inventory', '/app/order', '/app/arrivals', '/app/tasks', '/app/notices', '/app/sops',
-    '/app/history', '/app/operations-history', '/app/attendance', '/app/payroll', '/app/overtime', '/app/operation-reports',
+    '/app/history', '/app/operations-history', '/app/attendance', '/app/schedules', '/app/payroll', '/app/overtime', '/app/operation-reports',
   ].includes(path)) return '/app/workbench';
 
   return null;

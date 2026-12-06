@@ -45,6 +45,7 @@ import { OperationReportDetailPage } from './pages/OperationReportDetailPage';
 import { OperationReportsPage } from './pages/OperationReportsPage';
 import { ProductRegistrationPage } from './pages/ProductRegistrationPage';
 import { RouteErrorPage } from './pages/RouteErrorPage';
+import { ScheduleBoardPage } from './pages/ScheduleBoardPage';
 import { SopLibraryPage } from './pages/SopLibraryPage';
 import { SopDetailPage } from './pages/SopDetailPage';
 import { SystemManualPage } from './pages/SystemManualPage';
@@ -95,6 +96,7 @@ export const router = createBrowserRouter([
       { path: 'history/:taskId', element: <HistoryTaskDetailPage /> },
       { path: 'operations-history', element: <OperationsHistoryPage /> },
       { path: 'attendance', element: <MyAttendancePage /> },
+      { path: 'schedules', element: <ScheduleBoardPage /> },
       { path: 'payroll', element: <MyPayrollPage /> },
       { path: 'payroll-confirmations/:payslipId', element: <ProtectedRoute requireTaskReviewer><ManagerPayrollConfirmationPage /></ProtectedRoute> },
       { path: 'overtime', element: <OvertimePage /> },

@@ -270,10 +270,26 @@ export class DingTalkClient {
   }
 
   async listSchedulesForDates(dates: string[]) {
+    const { schedules } = await this.listSchedulesForDatesEarlyStop(dates, { maxConsecutiveEmptyFutureDays: Number.POSITIVE_INFINITY });
+    return schedules;
+  }
+
+  async listSchedulesForDatesEarlyStop(
+    dates: string[],
+    options: { maxConsecutiveEmptyFutureDays?: number; todayIso?: string } = {},
+  ) {
     const schedules: Record<string, unknown>[] = [];
-    for (const workDate of [...new Set(dates)].sort()) {
+    const queriedDates: string[] = [];
+    const maxEmpty = options.maxConsecutiveEmptyFutureDays ?? 2;
+    const sortedDates = [...new Set(dates)].sort();
+    const todayIso = options.todayIso ?? sortedDates[0] ?? '';
+    let consecutiveEmptyFutureDays = 0;
+    let stoppedEarly = false;
+
+    for (const workDate of sortedDates) {
       let offset = 0;
       let hasMore = true;
+      let dayCount = 0;
       while (hasMore) {
         const body = await this.post('/topapi/attendance/listschedule', {
           workDate: formatDateTime(workDate),
@@ -286,12 +302,27 @@ export class DingTalkClient {
           workDate,
         }));
         schedules.push(...page);
+        dayCount += page.length;
         hasMore = Boolean(first(result, ['has_more', 'hasMore'], false));
         offset += page.length;
         if (page.length === 0) hasMore = false;
       }
+      queriedDates.push(workDate);
+
+      if (workDate > todayIso) {
+        if (dayCount === 0) {
+          consecutiveEmptyFutureDays += 1;
+          if (consecutiveEmptyFutureDays >= maxEmpty) {
+            stoppedEarly = true;
+            break;
+          }
+        } else {
+          consecutiveEmptyFutureDays = 0;
+        }
+      }
     }
-    return schedules;
+
+    return { queriedDates, schedules, stoppedEarly };
   }
 
   async listSimpleGroups(): Promise<DingTalkGroupSummary[]> {

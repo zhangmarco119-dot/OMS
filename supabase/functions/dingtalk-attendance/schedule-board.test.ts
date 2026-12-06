@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildScheduleBoardEntries, buildShiftNameMap, parseShiftDefinitions } from './schedule-board';
+import {
+  buildScheduleBoardEntries,
+  buildShiftNameMap,
+  extractObservedUserGroups,
+  findMissingShiftIds,
+  parseShiftDefinitions,
+} from './schedule-board';
+import { DingTalkClient, resetDingTalkTokenCacheForTests } from './dingtalk-client';
 
 describe('schedule-board normalization', () => {
   it('maps class_id to DingTalk shift names and marks unscheduled in-group members as rest only on published days', () => {
@@ -64,5 +71,46 @@ describe('schedule-board normalization', () => {
     });
 
     expect(result.entries[0]).toMatchObject({ employeeName: '李天欣', isRest: false, shiftName: '10:00-20:00' });
+  });
+
+  it('reuses cached shifts and detects only truly unknown class_ids and observed user groups', () => {
+    const shiftMap = buildShiftNameMap([], [], [{ shiftId: '101', shiftName: 'A' }]);
+    const rawSchedules = [
+      { class_id: 101, group_id: 88, userid: 'u1' },
+      { class_id: 202, group_id: 88, userid: 'u2' },
+      { class_id: 303, class_name: '晚班', group_id: 88, userid: 'u3' },
+    ];
+    expect(findMissingShiftIds(rawSchedules, shiftMap)).toEqual(['202']);
+    expect(extractObservedUserGroups(rawSchedules)).toEqual(new Map([['u1', '88'], ['u2', '88'], ['u3', '88']]));
+  });
+
+  it('stops querying future dates after 2 consecutive empty future days to minimize API calls', async () => {
+    resetDingTalkTokenCacheForTests();
+    const requestedDates: string[] = [];
+    const client = new DingTalkClient({ appKey: 'k', appSecret: 's', corpId: 'c' }, {
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.includes('/oauth2/accessToken')) {
+          return new Response(JSON.stringify({ accessToken: 'tok', expireIn: 7200 }));
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { workDate?: string };
+        const day = (body.workDate ?? '').slice(0, 10);
+        requestedDates.push(day);
+        const schedules = day === '2026-12-06'
+          ? [{ class_id: 101, group_id: 88, userid: 'u1' }]
+          : [];
+        return new Response(JSON.stringify({ errcode: 0, result: { has_more: false, schedules } }));
+      },
+    });
+
+    const result = await client.listSchedulesForDatesEarlyStop(
+      ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'],
+      { maxConsecutiveEmptyFutureDays: 2, todayIso: '2026-12-06' },
+    );
+
+    expect(requestedDates).toEqual(['2026-12-06', '2026-12-07', '2026-12-08']);
+    expect(result.stoppedEarly).toBe(true);
+    expect(result.queriedDates).toEqual(['2026-12-06', '2026-12-07', '2026-12-08']);
+    expect(result.schedules).toHaveLength(1);
   });
 });

@@ -1266,6 +1266,9 @@ export type Database = {
       submit_operation_report: { Args: { p_manual_values: Json; p_refund_entries: Json; p_report_id: string; p_text_report: string }; Returns: Json };
       admin_attendance_month: { Args: { p_limit?: number; p_month: string; p_offset?: number; p_search?: string; p_status?: string; p_store_id?: string | null }; Returns: Json };
       get_public_schedule_board: { Args: { p_days?: number; p_from_date?: string | null; p_store_id?: string | null }; Returns: Json };
+      get_schedule_board_sync_settings: { Args: Record<PropertyKey, never>; Returns: Json };
+      admin_save_schedule_board_sync_settings: { Args: { p_enabled: boolean; p_interval_hours: number; p_lookahead_days: number; p_sync_time: string }; Returns: Json };
+      record_schedule_board_sync_result: { Args: { p_api_calls: number; p_error?: string | null; p_status: string }; Returns: undefined };
       complete_attendance_missing_punch_todo: { Args: { p_todo_id: string }; Returns: Json };
       confirm_my_payroll_payslip: { Args: { p_payslip_id: string }; Returns: Json };
       confirm_delegated_payroll_payslip: { Args: { p_payslip_id: string }; Returns: Json };

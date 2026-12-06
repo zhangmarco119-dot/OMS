@@ -1,4 +1,4 @@
-import { CalendarDays, RefreshCw, Store, Users } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronUp, Clock3, RefreshCw, Settings2, Store, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { PageShell } from '../components/layout/PageShell';
@@ -11,12 +11,47 @@ import { supabase } from '../lib/supabase';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import {
   loadPublicScheduleBoard,
+  loadScheduleBoardSyncSettings,
+  saveScheduleBoardSyncSettings,
   syncScheduleBoard,
   type PublicScheduleBoard,
   type ScheduleBoardDay,
+  type ScheduleBoardSyncSettings,
+  type ScheduleSyncIntervalHours,
 } from '../services/schedule-board.service';
 
 type ViewMode = 'daily' | 'matrix';
+
+const INTERVAL_OPTIONS: Array<{ label: string; shortLabel: string; value: ScheduleSyncIntervalHours }> = [
+  { label: '每 6 小时同步一次', shortLabel: '每 6 小时', value: 6 },
+  { label: '每 12 小时同步一次', shortLabel: '每 12 小时', value: 12 },
+  { label: '每天同步一次（推荐）', shortLabel: '每天 1 次', value: 24 },
+  { label: '每 2 天同步一次', shortLabel: '每 2 天 1 次', value: 48 },
+  { label: '每 3 天同步一次', shortLabel: '每 3 天 1 次', value: 72 },
+  { label: '每周同步一次', shortLabel: '每周 1 次', value: 168 },
+];
+
+const LOOKAHEAD_OPTIONS = [
+  { label: '未来 3 天（最省接口）', value: 3 },
+  { label: '未来 5 天', value: 5 },
+  { label: '未来 7 天（推荐）', value: 7 },
+  { label: '未来 10 天', value: 10 },
+  { label: '未来 14 天', value: 14 },
+];
+
+const DEFAULT_SYNC_SETTINGS: ScheduleBoardSyncSettings = {
+  configured: false,
+  configuredAt: null,
+  enabled: true,
+  intervalHours: 24,
+  lastApiCalls: 0,
+  lastDispatchedAt: null,
+  lastError: null,
+  lastStatus: null,
+  lastSyncedAt: null,
+  lookaheadDays: 7,
+  syncTime: '08:00',
+};
 
 const shiftColorClasses = (shiftName: string, isRest: boolean) => {
   if (isRest || shiftName === '休息') {
@@ -95,14 +130,28 @@ const formatSyncTime = (value: string | null) => {
   }).format(date);
 };
 
+const summarizeCycle = (settings: ScheduleBoardSyncSettings) => {
+  if (!settings.enabled) return '后台自动同步已暂停';
+  const option = INTERVAL_OPTIONS.find((item) => item.value === settings.intervalHours);
+  const cadence = settings.intervalHours >= 24
+    ? `${option?.shortLabel ?? '每天 1 次'}（${settings.syncTime}）`
+    : (option?.shortLabel ?? `每 ${settings.intervalHours} 小时`);
+  return `自动同步：${cadence} · 未来 ${settings.lookaheadDays} 天`;
+};
+
 export function ScheduleBoardPage() {
   const auth = useAuth();
-  const canSync = auth.profile?.role === 'admin' || auth.profile?.role === 'manager';
+  const isAdmin = auth.profile?.role === 'admin';
   const [selectedStoreId, setSelectedStoreId] = useRememberedPageState<string>('schedule-store-id', '');
   const [viewMode, setViewMode] = useRememberedPageState<ViewMode>('schedule-view-mode', 'daily');
   const [board, setBoard] = useState<PublicScheduleBoard | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
+
+  // Admin-only background sync cycle configuration
+  const [syncSettings, setSyncSettings] = useState<ScheduleBoardSyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ text: string; tone: 'success' | 'warning' } | null>(null);
 
@@ -126,21 +175,61 @@ export function ScheduleBoardPage() {
     }
   }, [auth.profile, board, selectedStoreId, setSelectedStoreId]);
 
+  const loadSettings = useCallback(async () => {
+    if (!supabase || !isAdmin) return;
+    try {
+      const loaded = await loadScheduleBoardSyncSettings(supabase);
+      setSyncSettings(loaded);
+    } catch {
+      /* Settings RPC falls back gracefully if migration is still rolling out. */
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     void load();
   }, [auth.profile?.id, selectedStoreId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSync = async () => {
-    if (!supabase || !canSync || syncing) return;
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const handleSaveSettings = async () => {
+    if (!supabase || !isAdmin || savingSettings) return;
+    setSavingSettings(true);
+    setSyncNotice(null);
+    try {
+      const saved = await saveScheduleBoardSyncSettings(supabase, {
+        enabled: syncSettings.enabled,
+        intervalHours: syncSettings.intervalHours,
+        lookaheadDays: syncSettings.lookaheadDays,
+        syncTime: syncSettings.syncTime,
+      });
+      setSyncSettings(saved);
+      setSyncNotice({
+        text: saved.enabled
+          ? `排班自动同步周期已保存（${summarizeCycle(saved)}）。`
+          : '排班自动同步已关闭，管理员仍可按需手动触发同步。',
+        tone: 'success',
+      });
+    } catch (error) {
+      setSyncNotice({ text: error instanceof Error ? error.message : '设置保存失败，请稍后重试。', tone: 'warning' });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSync = async (forceMemberRefresh = false) => {
+    if (!supabase || !isAdmin || syncing) return;
     setSyncing(true);
     setSyncNotice(null);
     try {
       const result = await syncScheduleBoard(supabase, {
-        days: 14,
+        days: syncSettings.lookaheadDays,
+        forceMemberRefresh,
         storeId: board?.selectedStoreId ?? (selectedStoreId || null),
       });
       setSyncNotice({ text: result.message, tone: 'success' });
-      await load(board?.selectedStoreId ?? (selectedStoreId || null));
+      await Promise.all([load(board?.selectedStoreId ?? (selectedStoreId || null)), loadSettings()]);
     } catch (error) {
       setSyncNotice({ text: error instanceof Error ? error.message : '排班同步失败，请稍后重试。', tone: 'warning' });
     } finally {
@@ -224,19 +313,20 @@ export function ScheduleBoardPage() {
               </div>
             )}
             <p className="mt-1 text-xs text-slate-500">
-              展示当天及未来已发布排班{syncedText ? ` · 更新于 ${syncedText}` : ''}
+              后台自动同步展示当天及未来排班{syncedText ? ` · 更新于 ${syncedText}` : ''}
             </p>
           </div>
 
-          {canSync ? (
+          {isAdmin ? (
             <button
-              className="ui-button-primary min-h-10 shrink-0 px-3.5 text-xs sm:text-sm"
-              disabled={syncing}
-              onClick={() => void handleSync()}
+              aria-expanded={settingsOpen}
+              className="ui-button-secondary min-h-10 shrink-0 px-3 text-xs sm:text-sm"
+              onClick={() => setSettingsOpen((current) => !current)}
               type="button"
             >
-              <RefreshCw aria-hidden="true" className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? '同步中' : '同步排班'}
+              <Settings2 aria-hidden="true" className="h-4 w-4" />
+              同步周期设置
+              {settingsOpen ? <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" /> : <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />}
             </button>
           ) : null}
         </div>
@@ -250,6 +340,118 @@ export function ScheduleBoardPage() {
         />
       </SectionCard>
 
+      {/* Admin-only Auto-Sync Cycle Settings */}
+      {isAdmin ? (
+        <SectionCard className="space-y-3 border-slate-200/90 bg-slate-50/70">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+              <Clock3 aria-hidden="true" className="h-3.5 w-3.5 text-brand-700" />
+              {summarizeCycle(syncSettings)}
+            </span>
+            <span className="tabular-nums text-slate-500">
+              {syncSettings.lastSyncedAt
+                ? `上次同步 ${formatSyncTime(syncSettings.lastSyncedAt)} · 消耗 ${syncSettings.lastApiCalls} 次接口`
+                : '尚未执行排班同步'}
+            </span>
+          </div>
+
+          {settingsOpen ? (
+            <div className="space-y-3 border-t border-slate-200/80 pt-3">
+              <label className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 text-sm font-bold text-slate-800 ring-1 ring-slate-200/80">
+                <span>启用后台自动同步排班</span>
+                <input
+                  checked={syncSettings.enabled}
+                  className="h-5 w-5 accent-brand-700"
+                  onChange={(event) => setSyncSettings((current) => ({ ...current, enabled: event.target.checked }))}
+                  type="checkbox"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <label className="text-xs font-semibold text-slate-600">
+                  自动同步周期
+                  <select
+                    aria-label="自动同步周期"
+                    className="ui-input mt-1 bg-white text-sm"
+                    onChange={(event) => setSyncSettings((current) => ({
+                      ...current,
+                      intervalHours: Number(event.target.value) as ScheduleSyncIntervalHours,
+                    }))}
+                    value={syncSettings.intervalHours}
+                  >
+                    {INTERVAL_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                {syncSettings.intervalHours >= 24 ? (
+                  <label className="text-xs font-semibold text-slate-600">
+                    执行时间（北京时间）
+                    <input
+                      aria-label="执行时间"
+                      className="ui-input mt-1 bg-white text-sm"
+                      onChange={(event) => setSyncSettings((current) => ({ ...current, syncTime: event.target.value }))}
+                      type="time"
+                      value={syncSettings.syncTime}
+                    />
+                  </label>
+                ) : null}
+
+                <label className="text-xs font-semibold text-slate-600">
+                  查询未来天数
+                  <select
+                    aria-label="查询未来天数"
+                    className="ui-input mt-1 bg-white text-sm"
+                    onChange={(event) => setSyncSettings((current) => ({
+                      ...current,
+                      lookaheadDays: Number(event.target.value),
+                    }))}
+                    value={syncSettings.lookaheadDays}
+                  >
+                    {LOOKAHEAD_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  className="ui-button-primary min-h-10 px-4 text-xs sm:text-sm"
+                  disabled={savingSettings}
+                  onClick={() => void handleSaveSettings()}
+                  type="button"
+                >
+                  {savingSettings ? '保存中' : '保存周期设置'}
+                </button>
+                <button
+                  className="ui-button-secondary min-h-10 px-3.5 text-xs sm:text-sm"
+                  disabled={syncing}
+                  onClick={() => void handleSync(false)}
+                  type="button"
+                >
+                  <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  {syncing ? '同步中' : '立即同步排班'}
+                </button>
+                <button
+                  className="ml-auto text-xs font-semibold text-slate-500 underline-offset-2 hover:text-brand-700 hover:underline disabled:opacity-50"
+                  disabled={syncing}
+                  onClick={() => void handleSync(true)}
+                  type="button"
+                >
+                  同步并刷新考勤组成员
+                </button>
+              </div>
+
+              <p className="text-[11px] leading-5 text-slate-500">
+                极简接口策略：仅同步当天及未来排班（姓名与班次），连续 2 天无排班自动停止后续查询，考勤组成员与班次名称缓存 7 天。全体员工直接读取数据库展示，无需额外权限且不会触发钉钉接口调用。
+              </p>
+            </div>
+          ) : null}
+        </SectionCard>
+      ) : null}
+
       {syncNotice ? <FeedbackBanner tone={syncNotice.tone}>{syncNotice.text}</FeedbackBanner> : null}
       {status === 'error' ? <ErrorState message={errorMessage} onRetry={() => void load()} /> : null}
       {status === 'loading' ? <LoadingState label="正在加载排班信息" /> : null}
@@ -257,13 +459,13 @@ export function ScheduleBoardPage() {
       {status === 'ready' && board ? (
         board.days.length === 0 ? (
           <EmptyState
-            action={canSync ? (
-              <button className="ui-button-primary" disabled={syncing} onClick={() => void handleSync()} type="button">
+            action={isAdmin ? (
+              <button className="ui-button-primary" disabled={syncing} onClick={() => void handleSync(false)} type="button">
                 <RefreshCw aria-hidden="true" className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
                 {syncing ? '正在同步钉钉排班' : '立即同步排班'}
               </button>
             ) : undefined}
-            description="当天及未来日期暂未查询到已发布的排班计划，门店在钉钉排班后将自动同步公示。"
+            description="当天及未来日期暂未查询到已发布的排班计划，后台将在管理员设定的周期内自动同步公示。"
             icon={CalendarDays}
             title="暂无已发布排班"
           />

@@ -4,14 +4,23 @@ import { normalizeAttendanceBundle, type AttendanceBindingInput } from './attend
 import { chunk, DingTalkApiError, DingTalkClient } from './dingtalk-client.ts';
 import { loadDingTalkEnterpriseConfigs } from './enterprise-config.ts';
 import { eachDate, limitScheduledDates, scheduledAttendanceStart, selectIncrementalDates, selectUncoveredBindingDates, shouldForceRequestedRange } from './incremental-plan.ts';
-import { buildScheduleBoardEntries, buildShiftNameMap, type DingTalkShiftDefinition, type ScheduleGroupMemberInput } from './schedule-board.ts';
+import {
+  buildScheduleBoardEntries,
+  buildShiftNameMap,
+  extractObservedUserGroups,
+  findMissingShiftIds,
+  type DingTalkGroupSummary,
+  type DingTalkShiftDefinition,
+  type ScheduleGroupMemberInput,
+} from './schedule-board.ts';
 import { summarizeAttendanceSync } from './sync-result.ts';
 import { attendanceReservationErrorCode } from './reservation-error.ts';
 
 type AttendanceAction =
   | { action: 'refresh-directory'; rootDepartmentIds?: string[] }
   | { action: 'sync'; month?: string; profileId?: string; profileIds?: string[]; storeId?: string }
-  | { action: 'sync-schedules'; days?: number; storeId?: string }
+  | { action: 'sync-schedules'; days?: number; forceMemberRefresh?: boolean; storeId?: string }
+  | { action: 'scheduled-schedule-sync'; days?: number }
   | { action: 'report-sync'; date: string; storeId: string }
   | { action: 'scheduled-sync'; mode?: 'incremental' }
   | { action: 'retry-job'; jobId: string };
@@ -67,7 +76,7 @@ Deno.serve(async (request) => {
   catch { return json({ error: '请求内容格式不正确。' }, 400); }
 
   const cronSecret = optionalEnv('DINGTALK_CRON_SECRET');
-  const isScheduled = payload.action === 'scheduled-sync';
+  const isScheduled = payload.action === 'scheduled-sync' || payload.action === 'scheduled-schedule-sync';
   const suppliedCronSecret = request.headers.get('x-storehub-cron-secret') ?? '';
   let actorId: string | null = null;
   let allowedStoreIds: string[] = [];
@@ -93,26 +102,19 @@ Deno.serve(async (request) => {
     const { data: authUser, error: authError } = await userClient.auth.getUser();
     if (authError || !authUser.user) return json({ error: '登录状态已失效，请重新登录。' }, 401);
     const { data: profile, error: profileError } = await adminClient.from('profiles').select('id,role,store_id,is_active,deleted_at').eq('id', authUser.user.id).single();
-    const allowManagerScheduleSync = payload.action === 'sync-schedules' && profile?.role === 'manager';
-    if (profileError || !profile || (!allowManagerScheduleSync && profile.role !== 'admin') || !profile.is_active || profile.deleted_at) {
-      return json({ error: payload.action === 'sync-schedules' ? '仅管理员或店长可以手动同步排班。' : '当前账号没有考勤管理权限。' }, 403);
+    if (profileError || !profile || profile.role !== 'admin' || !profile.is_active || profile.deleted_at) {
+      return json({ error: payload.action === 'sync-schedules' ? '仅管理员可以手动同步排班。' : '当前账号没有考勤管理权限。' }, 403);
     }
     actorId = profile.id;
-    if (profile.role === 'admin') {
-      const [adminAccess, profileAccess] = await Promise.all([
-        adminClient.from('admin_store_access').select('store_id').eq('admin_profile_id', profile.id),
-        adminClient.from('profile_store_access').select('store_id').eq('profile_id', profile.id),
-      ]);
-      if (adminAccess.error || profileAccess.error) return json({ error: '无法确认管理员门店范围。' }, 500);
-      allowedStoreIds = unique([
-        ...(adminAccess.data ?? []).map((item) => item.store_id),
-        ...(profileAccess.data ?? []).map((item) => item.store_id),
-      ].filter(Boolean));
-    } else {
-      const { data: access, error: accessError } = await adminClient.from('profile_store_access').select('store_id').eq('profile_id', profile.id);
-      if (accessError) return json({ error: '无法确认门店权限范围。' }, 500);
-      allowedStoreIds = unique([profile.store_id, ...(access ?? []).map((item) => item.store_id)].filter(Boolean));
-    }
+    const [adminAccess, profileAccess] = await Promise.all([
+      adminClient.from('admin_store_access').select('store_id').eq('admin_profile_id', profile.id),
+      adminClient.from('profile_store_access').select('store_id').eq('profile_id', profile.id),
+    ]);
+    if (adminAccess.error || profileAccess.error) return json({ error: '无法确认管理员门店范围。' }, 500);
+    allowedStoreIds = unique([
+      ...(adminAccess.data ?? []).map((item) => item.store_id),
+      ...(profileAccess.data ?? []).map((item) => item.store_id),
+    ].filter(Boolean));
   }
 
   if (payload.action === 'report-sync') return json({ error: '运营报告已改为直接使用数据库考勤，不再调用钉钉接口。' }, 400);
@@ -123,6 +125,7 @@ Deno.serve(async (request) => {
   } catch {
     return json({ error: '钉钉服务尚未完成安全配置。' }, 503);
   }
+  let apiCallCount = 0;
   const clientByCorp = new Map(enterpriseConfigs.map((config) => [config.corpId, new DingTalkClient(config, {
     maxRetries: 1,
     beforeRequest: async (url) => {
@@ -133,14 +136,16 @@ Deno.serve(async (request) => {
         p_endpoint: endpoint,
       });
       if (reservation.error) throw new DingTalkApiError(reservation.error.message, attendanceReservationErrorCode(reservation.error.message), false);
+      apiCallCount += 1;
     },
   })]));
   const configByCorp = new Map(enterpriseConfigs.map((config) => [config.corpId, config]));
   const jobCorpId = enterpriseConfigs.length === 1 ? enterpriseConfigs[0].corpId : 'multi-enterprise';
 
   const syncScheduleBoard = async (options: { days: number; forceMemberRefresh: boolean; storeId?: string | null }) => {
+    const startApiCalls = apiCallCount;
     const todayIso = datePart(new Date(), timezone);
-    const totalDays = Math.min(Math.max(Math.trunc(options.days || 14), 1), 15);
+    const totalDays = Math.min(Math.max(Math.trunc(options.days || 7), 1), 14);
     const dates = eachDate(todayIso, addDays(todayIso, totalDays - 1));
     const syncedAt = new Date().toISOString();
 
@@ -162,7 +167,7 @@ Deno.serve(async (request) => {
     });
 
     if (!scopedMappings.length) {
-      return { memberCount: 0, scheduledDays: 0, storeCount: 0 };
+      return { apiCalls: 0, memberCount: 0, queriedDays: 0, scheduledDays: 0, storeCount: 0 };
     }
 
     const corpIds = unique(scopedMappings.map((row) => row.corp_id));
@@ -172,12 +177,16 @@ Deno.serve(async (request) => {
       { data: directoryRows, error: dirError },
       { data: bindingRows, error: bindError },
       { data: existingMembers, error: memError },
+      { data: shiftCacheRows, error: shiftCacheError },
     ] = await Promise.all([
       adminClient.from('dingtalk_employee_directory').select('corp_id,dingtalk_user_id,display_name').in('corp_id', corpIds).eq('is_active', true),
       adminClient.from('dingtalk_employee_bindings').select('corp_id,store_id,profile_id,dingtalk_user_id').in('store_id', storeIds).eq('binding_status', 'active'),
       adminClient.from('attendance_group_members').select('corp_id,store_id,dingtalk_user_id,profile_id,employee_name,group_id,group_name,in_group,checked_at').in('store_id', storeIds),
+      adminClient.from('attendance_shift_cache').select('corp_id,shift_id,shift_name').in('corp_id', corpIds),
     ]);
-    if (dirError || bindError || memError) throw new Error(dirError?.message ?? bindError?.message ?? memError?.message ?? '无法读取考勤组成员信息。');
+    if (dirError || bindError || memError || shiftCacheError) {
+      throw new Error(dirError?.message ?? bindError?.message ?? memError?.message ?? shiftCacheError?.message ?? '无法读取考勤组成员信息。');
+    }
 
     const boundProfileIds = unique((bindingRows ?? []).map((row) => row.profile_id).filter(Boolean));
     const { data: boundProfiles, error: profError } = boundProfileIds.length
@@ -187,7 +196,9 @@ Deno.serve(async (request) => {
     const activeProfileById = new Map((boundProfiles ?? []).filter((p) => p.is_active && !p.deleted_at).map((p) => [p.id, p]));
 
     let totalScheduledDays = 0;
+    let totalQueriedDays = 0;
     let totalInGroupMembers = 0;
+    const memberCacheTtlMs = 7 * 24 * 60 * 60_000;
 
     for (const corpId of corpIds) {
       const client = clientByCorp.get(corpId);
@@ -197,10 +208,25 @@ Deno.serve(async (request) => {
       const corpBindings = (bindingRows ?? []).filter((row) => row.corp_id === corpId && corpStores.includes(row.store_id));
 
       await client.getAccessToken();
-      const [simpleGroups, rawSchedules] = await Promise.all([
-        client.listSimpleGroups(),
-        client.listSchedulesForDates(dates),
-      ]);
+
+      // 1) Query today + future schedules sequentially and early-stop after 2 consecutive empty future days.
+      const { queriedDates, schedules: rawSchedules } = await client.listSchedulesForDatesEarlyStop(dates, {
+        maxConsecutiveEmptyFutureDays: 2,
+        todayIso,
+      });
+      totalQueriedDays += queriedDates.length;
+
+      // 2) Reuse cached shift definitions from DB; only call getsimplegroups when an unknown class_id appears or forced.
+      const cachedShifts = (shiftCacheRows ?? [])
+        .filter((row) => row.corp_id === corpId)
+        .map((row) => ({ shiftId: row.shift_id, shiftName: row.shift_name }));
+      let shiftNameById = buildShiftNameMap([], [], cachedShifts);
+      const missingShiftIds = findMissingShiftIds(rawSchedules, shiftNameById);
+      let simpleGroups: DingTalkGroupSummary[] = [];
+      if (options.forceMemberRefresh || missingShiftIds.length > 0) {
+        simpleGroups = await client.listSimpleGroups();
+      }
+      const groupNameById = new Map(simpleGroups.map((group) => [group.groupId, group.groupName]));
       const extraClasses: DingTalkShiftDefinition[] = [];
 
       const existingByKey = new Map(
@@ -209,60 +235,99 @@ Deno.serve(async (request) => {
           .map((row) => [`${row.store_id}|${row.dingtalk_user_id}`, row]),
       );
 
-      // Build deduplicated user list for this enterprise
+      // 3) Reuse 7-day member cache and free group observations from listschedule; only call getusergroup when needed.
+      const observedGroups = extractObservedUserGroups(rawSchedules);
       const candidateUserIds = unique([
         ...corpDirectory.map((row) => row.dingtalk_user_id),
         ...corpBindings.map((row) => row.dingtalk_user_id),
+        ...observedGroups.keys(),
       ]);
       const dirNameByUserId = new Map(corpDirectory.map((row) => [row.dingtalk_user_id, row.display_name]));
 
-      const memberRefreshCutoff = Date.now() - 12 * 60 * 60_000;
-      const userGroupCache = new Map<string, { groupId: string; groupName: string } | null>();
+      const memberRefreshCutoff = Date.now() - memberCacheTtlMs;
+      const userGroupCache = new Map<string, { checkedAt: string; groupId: string; groupName: string } | null>();
 
       for (const userId of candidateUserIds) {
         const anyExisting = corpStores
           .map((storeId) => existingByKey.get(`${storeId}|${userId}`))
           .find(Boolean);
+        const observedGroupId = observedGroups.get(userId);
+
+        if (!options.forceMemberRefresh && observedGroupId) {
+          userGroupCache.set(userId, {
+            checkedAt: syncedAt,
+            groupId: observedGroupId,
+            groupName: groupNameById.get(observedGroupId) || (anyExisting?.group_id === observedGroupId ? anyExisting.group_name : '') || '考勤组',
+          });
+          continue;
+        }
+
         const freshEnough = !options.forceMemberRefresh
           && anyExisting
           && new Date(anyExisting.checked_at).getTime() > memberRefreshCutoff;
         if (freshEnough && anyExisting) {
-          userGroupCache.set(userId, anyExisting.in_group ? { groupId: anyExisting.group_id, groupName: anyExisting.group_name } : null);
+          userGroupCache.set(
+            userId,
+            anyExisting.in_group
+              ? { checkedAt: anyExisting.checked_at, groupId: anyExisting.group_id, groupName: anyExisting.group_name }
+              : { checkedAt: anyExisting.checked_at, groupId: '', groupName: '' },
+          );
           continue;
         }
+
         const ug = await client.getUserGroup(userId);
         if (ug?.classes.length) extraClasses.push(...ug.classes);
-        userGroupCache.set(userId, ug ? { groupId: ug.groupId, groupName: ug.groupName } : null);
+        userGroupCache.set(
+          userId,
+          ug ? { checkedAt: syncedAt, groupId: ug.groupId, groupName: ug.groupName } : { checkedAt: syncedAt, groupId: '', groupName: '' },
+        );
       }
 
-      const shiftNameById = buildShiftNameMap(simpleGroups, extraClasses);
+      shiftNameById = buildShiftNameMap(simpleGroups, extraClasses, cachedShifts);
+      const learnedShifts = [
+        ...simpleGroups.flatMap((group) => group.classes),
+        ...extraClasses,
+      ];
+      if (learnedShifts.length) {
+        const shiftRows = [...new Map(learnedShifts.map((shift) => [shift.classId, shift])).values()].map((shift) => ({
+          corp_id: corpId,
+          shift_id: shift.classId,
+          shift_name: shift.className,
+          updated_at: syncedAt,
+        }));
+        for (const batch of chunk(shiftRows, 50)) {
+          await adminClient.from('attendance_shift_cache').upsert(batch, { onConflict: 'corp_id,shift_id' });
+        }
+      }
 
       for (const storeId of corpStores) {
         const storeBindings = corpBindings.filter((row) => row.store_id === storeId);
         const bindingByUserId = new Map(storeBindings.map((row) => [row.dingtalk_user_id, row]));
 
-        const members: ScheduleGroupMemberInput[] = candidateUserIds.flatMap((userId) => {
+        const membersWithCheckedAt = candidateUserIds.flatMap((userId) => {
           const binding = bindingByUserId.get(userId);
           const profile = binding ? activeProfileById.get(binding.profile_id) : undefined;
-          // If bound to a deactivated/deleted StoreHub account, exclude from public schedule board
           if (binding && !profile) return [];
-          const ug = userGroupCache.get(userId) ?? null;
+          const ug = userGroupCache.get(userId);
           const employeeName = profile?.display_name || dirNameByUserId.get(userId) || '';
           if (!employeeName) return [];
           return [{
-            corpId,
-            dingtalkUserId: userId,
-            employeeName,
-            groupId: ug?.groupId ?? '',
-            groupName: ug?.groupName ?? '',
-            inGroup: Boolean(ug?.groupId),
-            profileId: profile?.id ?? null,
-            storeId,
+            checkedAt: ug?.checkedAt ?? syncedAt,
+            member: {
+              corpId,
+              dingtalkUserId: userId,
+              employeeName,
+              groupId: ug?.groupId ?? '',
+              groupName: ug?.groupName ?? '',
+              inGroup: Boolean(ug?.groupId),
+              profileId: profile?.id ?? null,
+              storeId,
+            } satisfies ScheduleGroupMemberInput,
           }];
         });
 
-        const memberUpserts = members.map((member) => ({
-          checked_at: syncedAt,
+        const memberUpserts = membersWithCheckedAt.map(({ checkedAt, member }) => ({
+          checked_at: checkedAt,
           corp_id: member.corpId,
           dingtalk_user_id: member.dingtalkUserId,
           employee_name: member.employeeName,
@@ -278,10 +343,10 @@ Deno.serve(async (request) => {
           if (error) throw new Error(error.message);
         }
 
+        const members = membersWithCheckedAt.map((item) => item.member);
         const inGroupUserIds = new Set(members.filter((m) => m.inGroup).map((m) => m.dingtalkUserId));
         totalInGroupMembers += inGroupUserIds.size;
 
-        // Clean up any stale members who disappeared from directory
         const staleMemberIds = (existingMembers ?? [])
           .filter((row) => row.corp_id === corpId && row.store_id === storeId && !candidateUserIds.includes(row.dingtalk_user_id))
           .map((row) => row.dingtalk_user_id);
@@ -293,7 +358,7 @@ Deno.serve(async (request) => {
 
         const built = buildScheduleBoardEntries({
           corpId,
-          dates,
+          dates: queriedDates,
           members,
           rawSchedules,
           shiftNameById,
@@ -330,7 +395,6 @@ Deno.serve(async (request) => {
             .in('schedule_date', built.unscheduledDates);
         }
 
-        // Prune past schedule board entries older than yesterday
         await adminClient.from('attendance_schedule_entries')
           .delete()
           .eq('corp_id', corpId)
@@ -339,30 +403,46 @@ Deno.serve(async (request) => {
       }
     }
 
-    return { memberCount: totalInGroupMembers, scheduledDays: totalScheduledDays, storeCount: storeIds.length };
+    const apiCalls = apiCallCount - startApiCalls;
+    return { apiCalls, memberCount: totalInGroupMembers, queriedDays: totalQueriedDays, scheduledDays: totalScheduledDays, storeCount: storeIds.length };
   };
 
-  if (payload.action === 'sync-schedules') {
-    if (payload.storeId && (!uuidPattern.test(payload.storeId) || !allowedStoreIds.includes(payload.storeId))) {
+  if (payload.action === 'sync-schedules' || payload.action === 'scheduled-schedule-sync') {
+    const requestedStore = payload.action === 'sync-schedules' ? payload.storeId ?? null : null;
+    if (requestedStore && (!uuidPattern.test(requestedStore) || !allowedStoreIds.includes(requestedStore))) {
       return json({ error: '当前账号无权同步该门店排班。' }, 403);
     }
+    const startCalls = apiCallCount;
     try {
       const result = await syncScheduleBoard({
-        days: typeof payload.days === 'number' ? payload.days : 14,
-        forceMemberRefresh: true,
-        storeId: payload.storeId ?? null,
+        days: typeof payload.days === 'number' ? payload.days : 7,
+        forceMemberRefresh: payload.action === 'sync-schedules' && payload.forceMemberRefresh === true,
+        storeId: requestedStore,
+      });
+      await adminClient.rpc('record_schedule_board_sync_result', {
+        p_api_calls: result.apiCalls,
+        p_error: null,
+        p_status: 'succeeded',
       });
       return json({
+        apiCalls: result.apiCalls,
         memberCount: result.memberCount,
         message: result.scheduledDays > 0
-          ? `已同步 ${result.scheduledDays} 天排班信息（考勤组 ${result.memberCount} 人）。`
-          : `已检查考勤组（${result.memberCount} 人），未来日期暂未查到已发布排班。`,
+          ? `已同步 ${result.scheduledDays} 天排班（考勤组 ${result.memberCount} 人，本次调用 ${result.apiCalls} 次接口）。`
+          : `已检查排班（考勤组 ${result.memberCount} 人，本次调用 ${result.apiCalls} 次接口），未来日期暂未发布排班。`,
+        queriedDays: result.queriedDays,
         scheduledDays: result.scheduledDays,
         status: 'succeeded',
         storeCount: result.storeCount,
       });
     } catch (error) {
-      return json({ error: publicError(error) }, 502);
+      const message = publicError(error);
+      await adminClient.rpc('record_schedule_board_sync_result', {
+        p_api_calls: Math.max(0, apiCallCount - startCalls),
+        p_error: message,
+        p_status: 'failed',
+      });
+      return json({ error: message }, 502);
     }
   }
 
@@ -524,9 +604,6 @@ Deno.serve(async (request) => {
   }
   const syncDates = unique([...datesByCorp.values()].flat()).sort();
   if (bindings.length > 0 && syncDates.length === 0) {
-    if (isScheduled) {
-      try { await syncScheduleBoard({ days: 14, forceMemberRefresh: false }); } catch { /* Do not fail incremental attendance sync on schedule board refresh errors. */ }
-    }
     return json({ cached: true, status: 'succeeded', message: '所选范围已经完成增量同步，本次没有调用钉钉接口。' });
   }
 
@@ -655,8 +732,5 @@ Deno.serve(async (request) => {
 
   const { status, message } = summarizeAttendanceSync(bindings.length, successCount, failureCount);
   await adminClient.from('attendance_sync_jobs').update({ status, success_count: successCount, failure_count: failureCount, inserted_count: insertedCount, updated_count: updatedCount, skipped_count: skippedCount, error_summary: failureCount ? message : null, finished_at: new Date().toISOString(), progress_cursor: { totalEmployees: bindings.length, completedEmployees: bindings.length } }).eq('id', job.id);
-  if (isScheduled) {
-    try { await syncScheduleBoard({ days: 14, forceMemberRefresh: false }); } catch { /* Schedule board refresh stays isolated from attendance sync status. */ }
-  }
   return json({ jobId: job.id, status, successCount, failureCount, insertedCount, updatedCount, skippedCount, message }, status === 'failed' && bindings.length > 0 ? 502 : 200);
 });

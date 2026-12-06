@@ -37,13 +37,32 @@ export interface PublicScheduleBoard {
   today: string;
 }
 
+export type ScheduleSyncIntervalHours = 6 | 12 | 24 | 48 | 72 | 168;
+
+export interface ScheduleBoardSyncSettings {
+  configured: boolean;
+  configuredAt: string | null;
+  enabled: boolean;
+  intervalHours: ScheduleSyncIntervalHours;
+  lastApiCalls: number;
+  lastDispatchedAt: string | null;
+  lastError: string | null;
+  lastStatus: string | null;
+  lastSyncedAt: string | null;
+  lookaheadDays: number;
+  syncTime: string;
+}
+
+const VALID_INTERVALS = new Set<number>([6, 12, 24, 48, 72, 168]);
+
 const asRecord = (value: Json | null | undefined): Record<string, Json | undefined> => (
   value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 );
 
 const asArray = (value: Json | undefined) => (Array.isArray(value) ? value : []);
 const text = (value: Json | undefined, fallback = '') => (typeof value === 'string' ? value : fallback);
-const bool = (value: Json | undefined) => value === true;
+const bool = (value: Json | undefined, fallback = false) => (typeof value === 'boolean' ? value : fallback);
+const num = (value: Json | undefined, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
 
 export const parsePublicScheduleBoard = (raw: Json | null): PublicScheduleBoard => {
   const root = asRecord(raw);
@@ -87,6 +106,29 @@ export const parsePublicScheduleBoard = (raw: Json | null): PublicScheduleBoard 
   };
 };
 
+export const parseScheduleBoardSyncSettings = (raw: Json | null): ScheduleBoardSyncSettings => {
+  const root = asRecord(raw);
+  const rawInterval = Math.trunc(num(root.intervalHours, 24));
+  const intervalHours = (VALID_INTERVALS.has(rawInterval) ? rawInterval : 24) as ScheduleSyncIntervalHours;
+  const lookaheadDays = Math.min(Math.max(Math.trunc(num(root.lookaheadDays, 7)), 3), 14);
+  const rawTime = text(root.syncTime, '08:00');
+  const syncTime = /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : '08:00';
+
+  return {
+    configured: bool(root.configured),
+    configuredAt: typeof root.configuredAt === 'string' ? root.configuredAt : null,
+    enabled: bool(root.enabled, true),
+    intervalHours,
+    lastApiCalls: Math.max(0, Math.trunc(num(root.lastApiCalls, 0))),
+    lastDispatchedAt: typeof root.lastDispatchedAt === 'string' ? root.lastDispatchedAt : null,
+    lastError: typeof root.lastError === 'string' && root.lastError ? root.lastError : null,
+    lastStatus: typeof root.lastStatus === 'string' ? root.lastStatus : null,
+    lastSyncedAt: typeof root.lastSyncedAt === 'string' ? root.lastSyncedAt : null,
+    lookaheadDays,
+    syncTime,
+  };
+};
+
 export async function loadPublicScheduleBoard(
   client: Client,
   options: { days?: number; fromDate?: string; storeId?: string | null } = {},
@@ -100,14 +142,35 @@ export async function loadPublicScheduleBoard(
   return parsePublicScheduleBoard(data);
 }
 
+export async function loadScheduleBoardSyncSettings(client: Client): Promise<ScheduleBoardSyncSettings> {
+  const { data, error } = await client.rpc('get_schedule_board_sync_settings');
+  if (error) throw new Error(error.message || '无法读取排班同步周期设置。');
+  return parseScheduleBoardSyncSettings(data);
+}
+
+export async function saveScheduleBoardSyncSettings(
+  client: Client,
+  input: { enabled: boolean; intervalHours: ScheduleSyncIntervalHours; lookaheadDays: number; syncTime: string },
+): Promise<ScheduleBoardSyncSettings> {
+  const { data, error } = await client.rpc('admin_save_schedule_board_sync_settings', {
+    p_enabled: input.enabled,
+    p_interval_hours: input.intervalHours,
+    p_lookahead_days: input.lookaheadDays,
+    p_sync_time: input.syncTime,
+  });
+  if (error) throw new Error(error.message || '排班同步设置保存失败，请稍后重试。');
+  return parseScheduleBoardSyncSettings(data);
+}
+
 export async function syncScheduleBoard(
   client: Client,
-  options: { days?: number; storeId?: string | null } = {},
-): Promise<{ message: string; scheduledDays?: number; status?: string }> {
+  options: { days?: number; forceMemberRefresh?: boolean; storeId?: string | null } = {},
+): Promise<{ apiCalls?: number; message: string; scheduledDays?: number; status?: string }> {
   const { data, error } = await client.functions.invoke('dingtalk-attendance', {
     body: {
       action: 'sync-schedules',
-      days: options.days ?? 14,
+      days: options.days ?? 7,
+      ...(options.forceMemberRefresh ? { forceMemberRefresh: true } : {}),
       ...(options.storeId ? { storeId: options.storeId } : {}),
     },
   });
@@ -115,8 +178,14 @@ export async function syncScheduleBoard(
   if (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string') {
     throw new Error((data as { error: string }).error);
   }
-  const result = (data && typeof data === 'object' ? data : {}) as { message?: string; scheduledDays?: number; status?: string };
+  const result = (data && typeof data === 'object' ? data : {}) as {
+    apiCalls?: number;
+    message?: string;
+    scheduledDays?: number;
+    status?: string;
+  };
   return {
+    apiCalls: result.apiCalls,
     message: result.message ?? '排班信息已同步。',
     scheduledDays: result.scheduledDays,
     status: result.status,

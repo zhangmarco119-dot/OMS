@@ -8,6 +8,14 @@ export interface SystemRelease {
 // 每次升级必须在数组顶部新增一条中文更新记录；登录页和“关于系统”会自动使用第一条版本号。
 export const systemReleaseHistory: SystemRelease[] = [
   {
+    date: '2026-12-07',
+    highlights: [
+      '修复钉钉排班接口中排休记录被误标为「已排班」的问题：排休记录准确显示为「休息」，未排班员工不显示。',
+    ],
+    title: '修复排班公示排休状态识别',
+    version: 'StoreHub v3.0.81',
+  },
+  {
     date: '2026-12-06',
     highlights: [
       '将「排班信息公示」精简为「排班公示」，避免工作台与页面标题显示截断。',

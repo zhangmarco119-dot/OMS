@@ -95,8 +95,12 @@ export const parseShiftDefinitions = (rawClasses: unknown): DingTalkShiftDefinit
 export const buildShiftNameMap = (
   groups: DingTalkGroupSummary[],
   extraClasses: DingTalkShiftDefinition[] = [],
+  cachedShifts: Array<{ shiftId: string; shiftName: string }> = [],
 ) => {
   const map = new Map<string, string>();
+  for (const cached of cachedShifts) {
+    if (cached.shiftId && cached.shiftName) map.set(cached.shiftId, cached.shiftName);
+  }
   for (const group of groups) {
     for (const shift of group.classes) {
       if (shift.classId && shift.className) map.set(shift.classId, shift.className);
@@ -106,6 +110,37 @@ export const buildShiftNameMap = (
     if (shift.classId && shift.className) map.set(shift.classId, shift.className);
   }
   return map;
+};
+
+export const extractObservedUserGroups = (rawSchedules: Record<string, unknown>[]) => {
+  const observed = new Map<string, string>();
+  for (const item of rawSchedules) {
+    const row = asRecord(item);
+    const userId = text(read(row, ['userid', 'userId', 'user_id']));
+    const groupId = text(read(row, ['group_id', 'groupId']));
+    if (userId && groupId && !observed.has(userId)) {
+      observed.set(userId, groupId);
+    }
+  }
+  return observed;
+};
+
+export const findMissingShiftIds = (
+  rawSchedules: Record<string, unknown>[],
+  knownShiftMap: Map<string, string>,
+) => {
+  const missing = new Set<string>();
+  for (const item of rawSchedules) {
+    const row = asRecord(item);
+    if (isRestFlag(read(row, ['is_rest', 'isRest']))) continue;
+    const directName = text(read(row, ['class_name', 'className', 'shiftName']));
+    if (directName) continue;
+    const shiftId = text(read(row, ['class_id', 'classId', 'shiftId']));
+    if (shiftId && !knownShiftMap.has(shiftId)) {
+      missing.add(shiftId);
+    }
+  }
+  return [...missing];
 };
 
 export const buildScheduleBoardEntries = (input: {
@@ -165,20 +200,7 @@ export const buildScheduleBoardEntries = (input: {
       for (const member of groupMembers) {
         const userRows = userRowsMap.get(member.dingtalkUserId) ?? [];
         if (userRows.length === 0) {
-          entries.push({
-            corpId: input.corpId,
-            dingtalkUserId: member.dingtalkUserId,
-            employeeName: member.employeeName,
-            groupId: member.groupId,
-            groupName: member.groupName,
-            isRest: true,
-            profileId: member.profileId,
-            scheduleDate: date,
-            shiftId: null,
-            shiftName: '休息',
-            storeId: input.storeId,
-            syncedAt: input.syncedAt,
-          });
+          // Do not fabricate rest rows for employees who were not scheduled on this date.
           continue;
         }
 
@@ -196,7 +218,7 @@ export const buildScheduleBoardEntries = (input: {
           shiftName = onClock && offClock ? `${onClock}-${offClock}` : '已排班';
         }
 
-        const isRest = explicitRest || shiftName === '休息';
+        const isRest = explicitRest || shiftName === '休息' || shiftName === '休';
         entries.push({
           corpId: input.corpId,
           dingtalkUserId: member.dingtalkUserId,

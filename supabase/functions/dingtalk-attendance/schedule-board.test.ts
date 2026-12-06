@@ -39,7 +39,8 @@ describe('schedule-board normalization', () => {
         { check_type: 'OnDuty', class_id: 1458057262, group_id: 1418356593, plan_check_time: '2026-12-06 09:00:00', userid: 'u1', workDate: '2026-12-06' },
         { check_type: 'OffDuty', class_id: 1458057262, group_id: 1418356593, plan_check_time: '2026-12-06 19:00:00', userid: 'u1', workDate: '2026-12-06' },
         { check_type: 'OnDuty', class_id: 1455485758, group_id: 1418356593, plan_check_time: '2026-12-06 12:00:00', userid: 'u2', workDate: '2026-12-06' },
-        { group_id: 1418356593, is_rest: 'Y', userid: 'u3', workDate: '2026-12-06' },
+        // Real DingTalk listschedule rest row: only group_id + plan_id + userid (no class_id / check_type / plan_check_time)
+        { group_id: 1418356593, plan_id: 1040424714287, userid: 'u3', workDate: '2026-12-06' },
         { check_type: 'OnDuty', class_id: 1455485758, group_id: 1418356593, plan_check_time: '2026-12-06 12:00:00', userid: 'u4', workDate: '2026-12-06' },
       ],
       shiftNameById: shiftMap,

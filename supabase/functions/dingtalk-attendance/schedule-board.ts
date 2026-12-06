@@ -59,8 +59,19 @@ const extractClock = (value: unknown) => {
 };
 
 const isRestFlag = (value: unknown) => (
-  value === true || value === 1 || ['Y', 'TRUE', '1', 'REST', '休息'].includes(text(value).toUpperCase())
+  value === true || value === 1 || ['Y', 'TRUE', '1', 'REST', '休息', '休'].includes(text(value).toUpperCase())
 );
+
+// In DingTalk /topapi/attendance/listschedule, a scheduled rest ("休") day is returned
+// as a plan row containing only { group_id, plan_id, userid } with no class_id,
+// check_type, or plan_check_time (whereas unscheduled employees have no row at all).
+const isRestScheduleRow = (row: Record<string, unknown>) => {
+  if (isRestFlag(read(row, ['is_rest', 'isRest']))) return true;
+  const hasClass = Boolean(text(read(row, ['class_id', 'classId', 'shiftId', 'class_name', 'className', 'shiftName'])));
+  const hasCheckType = Boolean(text(read(row, ['check_type', 'checkType'])));
+  const hasPlanCheckTime = Boolean(text(read(row, ['plan_check_time', 'planCheckTime'])));
+  return !hasClass && !hasCheckType && !hasPlanCheckTime;
+};
 
 export const parseShiftDefinitions = (rawClasses: unknown): DingTalkShiftDefinition[] => {
   if (!Array.isArray(rawClasses)) return [];
@@ -204,7 +215,7 @@ export const buildScheduleBoardEntries = (input: {
           continue;
         }
 
-        const explicitRest = userRows.every((row) => isRestFlag(read(row, ['is_rest', 'isRest'])));
+        const explicitRest = userRows.every((row) => isRestScheduleRow(row));
         const firstClassRow = userRows.find((row) => text(read(row, ['class_id', 'classId', 'shiftId']))) ?? userRows[0];
         const shiftId = text(read(firstClassRow, ['class_id', 'classId', 'shiftId'])) || null;
         const directName = text(read(firstClassRow, ['class_name', 'className', 'shiftName']));
@@ -215,10 +226,13 @@ export const buildScheduleBoardEntries = (input: {
           const offRow = userRows.find((row) => text(read(row, ['check_type', 'checkType'])).toLowerCase() === 'offduty');
           const onClock = extractClock(read(onRow ?? {}, ['plan_check_time', 'planCheckTime']));
           const offClock = extractClock(read(offRow ?? {}, ['plan_check_time', 'planCheckTime']));
-          shiftName = onClock && offClock ? `${onClock}-${offClock}` : '已排班';
+          shiftName = onClock && offClock ? `${onClock}-${offClock}` : '';
         }
 
         const isRest = explicitRest || shiftName === '休息' || shiftName === '休';
+        if (!isRest && !shiftName) {
+          continue;
+        }
         entries.push({
           corpId: input.corpId,
           dingtalkUserId: member.dingtalkUserId,

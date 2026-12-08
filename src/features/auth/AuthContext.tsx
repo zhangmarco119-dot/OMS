@@ -4,12 +4,63 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { hasSupabaseConfig } from '../../lib/env';
 import { clearImageResourceCache } from '../../lib/imageResourceCache';
+import { clearQueryCache } from '../../lib/queryCache';
 import { supabase } from '../../lib/supabase';
 import { recordSystemActivity } from '../../services/operation-logs.service';
 import type { Database } from '../../types/database';
 
 type ProfileRow = Database['public']['Tables']['profiles']['Row'];
 type StoreRow = Database['public']['Tables']['stores']['Row'];
+
+const AUTH_SNAPSHOT_KEY = 'storehub:auth-profile-snapshot:v1';
+const AUTH_SNAPSHOT_TTL_MS = 30 * 60_000;
+
+interface AuthSnapshot {
+  availableStores: StoreRow[];
+  cachedAt: number;
+  profile: ProfileRow;
+  store: StoreRow;
+  userId: string;
+}
+
+const readAuthSnapshot = (userId: string): AuthSnapshot | null => {
+  try {
+    const raw = window.sessionStorage.getItem(AUTH_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthSnapshot>;
+    if (
+      parsed.userId !== userId
+      || !parsed.profile
+      || !parsed.store
+      || !Array.isArray(parsed.availableStores)
+      || typeof parsed.cachedAt !== 'number'
+      || Date.now() - parsed.cachedAt > AUTH_SNAPSHOT_TTL_MS
+    ) {
+      window.sessionStorage.removeItem(AUTH_SNAPSHOT_KEY);
+      return null;
+    }
+    return parsed as AuthSnapshot;
+  } catch {
+    return null;
+  }
+};
+
+const writeAuthSnapshot = (userId: string, profile: ProfileRow, store: StoreRow, availableStores: StoreRow[]) => {
+  try {
+    const snapshot: AuthSnapshot = { availableStores, cachedAt: Date.now(), profile, store, userId };
+    window.sessionStorage.setItem(AUTH_SNAPSHOT_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+};
+
+const clearAuthSnapshot = () => {
+  try {
+    window.sessionStorage.removeItem(AUTH_SNAPSHOT_KEY);
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+};
 
 type AuthStatus =
   | 'config-missing'
@@ -54,12 +105,22 @@ const readProfileAndStore = async (userId: string) => {
     throw new Error('Supabase 未配置');
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .eq('is_active', true)
-    .maybeSingle();
+  // Parallelize profile and store-access reads to save one network round-trip on startup.
+  const [
+    { data: profile, error: profileError },
+    { data: access, error: accessError },
+  ] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .eq('is_active', true)
+      .maybeSingle(),
+    supabase
+      .from('profile_store_access')
+      .select('*')
+      .eq('profile_id', userId),
+  ]);
 
   if (profileError) {
     throw new Error(profileError.message);
@@ -68,11 +129,6 @@ const readProfileAndStore = async (userId: string) => {
   if (!profile) {
     return { profile: null, store: null, availableStores: [] };
   }
-
-  const { data: access, error: accessError } = await supabase
-    .from('profile_store_access')
-    .select('*')
-    .eq('profile_id', profile.id);
 
   if (accessError) {
     throw new Error(accessError.message);
@@ -113,6 +169,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     if (!session?.user) {
+      clearAuthSnapshot();
+      clearQueryCache();
       setState({
         status: 'unauthenticated',
         session: null,
@@ -125,13 +183,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const cachedSnapshot = readAuthSnapshot(session.user.id);
     setState((current) => {
       const canKeepCurrentScreen = current.status === 'authenticated'
         && current.user?.id === session.user.id
         && Boolean(current.profile && current.store);
+      if (canKeepCurrentScreen) {
+        return {
+          ...current,
+          status: 'authenticated',
+          session,
+          user: session.user,
+          error: null,
+        };
+      }
+      if (cachedSnapshot) {
+        return {
+          status: 'authenticated',
+          session,
+          user: session.user,
+          profile: cachedSnapshot.profile,
+          store: cachedSnapshot.store,
+          availableStores: cachedSnapshot.availableStores,
+          error: null,
+        };
+      }
       return {
         ...current,
-        status: canKeepCurrentScreen ? 'authenticated' : 'loading',
+        status: 'loading',
         session,
         user: session.user,
         error: null,
@@ -140,6 +219,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     try {
       const { profile, store, availableStores } = await readProfileAndStore(session.user.id);
+      if (profile && store) {
+        writeAuthSnapshot(session.user.id, profile, store, availableStores);
+      } else {
+        clearAuthSnapshot();
+      }
       setState({
         status: profile && store ? 'authenticated' : 'profile-missing',
         session,
@@ -150,6 +234,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error: profile && store ? null : '账号未绑定有效门店，请联系管理员。',
       });
     } catch (error) {
+      clearAuthSnapshot();
       setState({
         status: 'error',
         session,
@@ -213,6 +298,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession]);
 
   const signIn = useCallback(async (identifier: string, password: string) => {
+    clearAuthSnapshot();
+    clearQueryCache();
     await clearImageResourceCache({ persistent: true });
     if (!supabase) {
       setState(initialState);
@@ -295,6 +382,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession]);
 
   const signOut = useCallback(async () => {
+    clearAuthSnapshot();
+    clearQueryCache();
     if (!supabase) {
       await clearImageResourceCache({ persistent: true });
       setState(initialState);
@@ -338,6 +427,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (error) {
       throw new Error(error.message);
     }
+    clearAuthSnapshot();
+    clearQueryCache();
     await applySession(state.session);
   }, [applySession, state.session, state.store?.id, state.user]);
 

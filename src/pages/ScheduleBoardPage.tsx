@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { PageShell } from '../components/layout/PageShell';
 import { IconButton } from '../components/ui/Actions';
-import { ErrorState, FeedbackBanner, LoadingState, StatusBadge } from '../components/ui/Feedback';
+import { ErrorState, FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { SegmentedControl } from '../components/ui/FormField';
 import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
+import { fetchWithCache, getCachedQuery, invalidateQueryCache } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import {
@@ -149,58 +150,85 @@ const summarizeCycle = (settings: ScheduleBoardSyncSettings) => {
   return `自动同步：${cadence} · 未来 ${settings.lookaheadDays} 天`;
 };
 
+const SCHEDULE_BOARD_STALE_MS = 60_000;
+const SCHEDULE_SETTINGS_STALE_MS = 60_000;
+
 export function ScheduleBoardPage() {
   const auth = useAuth();
   const isAdmin = auth.profile?.role === 'admin';
   const [selectedStoreId, setSelectedStoreId] = useRememberedPageState<string>('schedule-store-id', '');
   const [viewMode, setViewMode] = useRememberedPageState<ViewMode>('schedule-view-mode', 'daily');
-  const [board, setBoard] = useState<PublicScheduleBoard | null>(null);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const initialBoardKey = `schedule-board:${selectedStoreId || 'default'}:14`;
+  const initialBoard = getCachedQuery<PublicScheduleBoard>(initialBoardKey) ?? null;
+  const [board, setBoard] = useState<PublicScheduleBoard | null>(() => initialBoard);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(() => (initialBoard ? 'ready' : 'loading'));
+  const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   // Admin-only background sync cycle configuration
-  const [syncSettings, setSyncSettings] = useState<ScheduleBoardSyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const settingsCacheKey = isAdmin && auth.profile ? `schedule-sync-settings:${auth.profile.id}` : '';
+  const [syncSettings, setSyncSettings] = useState<ScheduleBoardSyncSettings>(() => (
+    (settingsCacheKey ? getCachedQuery<ScheduleBoardSyncSettings>(settingsCacheKey) : undefined) ?? DEFAULT_SYNC_SETTINGS
+  ));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ text: string; tone: 'success' | 'warning' } | null>(null);
 
-  const load = useCallback(async (storeOverride?: string | null) => {
+  const load = useCallback(async (storeOverride?: string | null, force = false) => {
     if (!supabase || !auth.profile) {
       setStatus('error');
       setErrorMessage('账号或服务配置尚未就绪。');
       return;
     }
-    setStatus((current) => (current === 'ready' && board ? 'ready' : 'loading'));
+    const targetStore = storeOverride !== undefined ? storeOverride : selectedStoreId || null;
+    const cacheKey = `schedule-board:${targetStore || 'default'}:14`;
+    const cached = getCachedQuery<PublicScheduleBoard>(cacheKey);
+    if (cached) {
+      setBoard(cached);
+      setStatus('ready');
+    } else if (!board) {
+      setStatus('loading');
+    }
+    if (force) setRefreshing(true);
     try {
-      const targetStore = storeOverride !== undefined ? storeOverride : selectedStoreId || null;
-      const next = await loadPublicScheduleBoard(supabase, { days: 14, storeId: targetStore });
+      const next = await fetchWithCache(
+        cacheKey,
+        () => loadPublicScheduleBoard(supabase!, { days: 14, storeId: targetStore }),
+        { force, staleTimeMs: SCHEDULE_BOARD_STALE_MS },
+      );
       setBoard(next);
       if (!targetStore && next.selectedStoreId) setSelectedStoreId(next.selectedStoreId);
       setErrorMessage('');
       setStatus('ready');
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : '排班信息加载失败，请稍后重试。');
-      setStatus('error');
+      if (!cached && !board) setStatus('error');
+    } finally {
+      setRefreshing(false);
     }
   }, [auth.profile, board, selectedStoreId, setSelectedStoreId]);
 
-  const loadSettings = useCallback(async () => {
-    if (!supabase || !isAdmin) return;
+  const loadSettings = useCallback(async (force = false) => {
+    if (!supabase || !isAdmin || !settingsCacheKey) return;
     try {
-      const loaded = await loadScheduleBoardSyncSettings(supabase);
+      const loaded = await fetchWithCache(
+        settingsCacheKey,
+        () => loadScheduleBoardSyncSettings(supabase!),
+        { force, staleTimeMs: SCHEDULE_SETTINGS_STALE_MS },
+      );
       setSyncSettings(loaded);
     } catch {
       /* Settings RPC falls back gracefully if migration is still rolling out. */
     }
-  }, [isAdmin]);
+  }, [isAdmin, settingsCacheKey]);
 
   useEffect(() => {
-    void load();
+    void load(undefined, false);
   }, [auth.profile?.id, selectedStoreId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    void loadSettings();
+    void loadSettings(false);
   }, [loadSettings]);
 
   const handleSaveSettings = async () => {
@@ -214,6 +242,7 @@ export function ScheduleBoardPage() {
         lookaheadDays: syncSettings.lookaheadDays,
         syncTime: syncSettings.syncTime,
       });
+      invalidateQueryCache('schedule-sync-settings:');
       setSyncSettings(saved);
       setSyncNotice({
         text: saved.enabled
@@ -239,7 +268,9 @@ export function ScheduleBoardPage() {
         storeId: board?.selectedStoreId ?? (selectedStoreId || null),
       });
       setSyncNotice({ text: result.message, tone: 'success' });
-      await Promise.all([load(board?.selectedStoreId ?? (selectedStoreId || null)), loadSettings()]);
+      invalidateQueryCache('schedule-board:');
+      invalidateQueryCache('schedule-sync-settings:');
+      await Promise.all([load(board?.selectedStoreId ?? (selectedStoreId || null), true), loadSettings(true)]);
     } catch (error) {
       setSyncNotice({ text: error instanceof Error ? error.message : '排班同步失败，请稍后重试。', tone: 'warning' });
     } finally {
@@ -285,8 +316,8 @@ export function ScheduleBoardPage() {
   return (
     <PageShell
       action={(
-        <IconButton aria-label="刷新排班" disabled={status === 'loading'} onClick={() => void load()}>
-          <RefreshCw className={`h-4 w-4 ${status === 'loading' ? 'animate-spin text-brand-600' : ''}`} />
+        <IconButton aria-label="刷新排班" disabled={status === 'loading' || refreshing} onClick={() => void load(undefined, true)}>
+          <RefreshCw className={`h-4 w-4 ${status === 'loading' || refreshing ? 'animate-spin text-brand-600' : ''}`} />
         </IconButton>
       )}
       backTo="/app/workbench"
@@ -472,8 +503,13 @@ export function ScheduleBoardPage() {
       ) : null}
 
       {syncNotice ? <FeedbackBanner tone={syncNotice.tone}>{syncNotice.text}</FeedbackBanner> : null}
-      {status === 'error' ? <ErrorState message={errorMessage} onRetry={() => void load()} /> : null}
-      {status === 'loading' ? <LoadingState label="正在加载排班信息" /> : null}
+      {status === 'error' ? <ErrorState message={errorMessage} onRetry={() => void load(undefined, true)} /> : null}
+      {status === 'loading' ? (
+        <div className="space-y-3" role="status" aria-label="正在加载排班信息">
+          <SkeletonCard lines={3} />
+          <SkeletonCard lines={3} />
+        </div>
+      ) : null}
 
       {status === 'ready' && board ? (
         viewMode === 'daily' ? (

@@ -4,6 +4,7 @@ import type { HTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { cn } from '../../lib/cn';
+import { prefetchRoute } from '../../lib/routePrefetch';
 
 export function SectionCard({ className, ...props }: HTMLAttributes<HTMLElement>) {
   return <section className={cn('ui-card p-4 sm:p-5', className)} {...props} />;
@@ -30,8 +31,15 @@ export function SectionHeader({ action, description, icon: Icon, title }: {
 }
 
 export function FeatureCard({ icon: Icon, label, to }: { icon: LucideIcon; label: string; note?: string; to: string }) {
+  const warm = () => prefetchRoute(to);
   return (
-    <Link className="ui-interactive ui-card group grid min-h-24 grid-rows-[2.5rem_1.25rem] content-start gap-y-2.5 p-3.5 hover:border-brand-200 hover:bg-brand-50/25 hover:shadow-card-hover" to={to}>
+    <Link
+      className="ui-interactive ui-card group grid min-h-24 grid-rows-[2.5rem_1.25rem] content-start gap-y-2.5 p-3.5 hover:border-brand-200 hover:bg-brand-50/25 hover:shadow-card-hover"
+      onFocus={warm}
+      onPointerEnter={warm}
+      onTouchStart={warm}
+      to={to}
+    >
       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-brand-100/80 transition-colors group-hover:bg-brand-100/90 group-hover:ring-brand-200">
         <Icon className="h-5 w-5" aria-hidden="true" />
       </span>
@@ -56,8 +64,15 @@ export function MetricCard({ badge, icon: Icon, label, note, tone = 'brand', to,
     warning: { pill: 'text-amber-800 bg-amber-50 ring-amber-100', bar: 'bg-amber-500', icon: 'text-amber-700 bg-amber-50' },
   } as const;
   const style = tones[tone];
+  const warm = () => prefetchRoute(to);
   return (
-    <Link className="ui-interactive ui-card group relative flex min-w-0 flex-col justify-between overflow-hidden p-3.5 hover:border-brand-200 hover:shadow-card-hover sm:p-4" to={to}>
+    <Link
+      className="ui-interactive ui-card group relative flex min-w-0 flex-col justify-between overflow-hidden p-3.5 hover:border-brand-200 hover:shadow-card-hover sm:p-4"
+      onFocus={warm}
+      onPointerEnter={warm}
+      onTouchStart={warm}
+      to={to}
+    >
       <span aria-hidden="true" className={cn('absolute inset-x-0 top-0 h-[3px]', style.bar)} />
       <div className="flex items-center justify-between gap-2">
         <span className={cn('inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-bold ring-1', style.pill)}>

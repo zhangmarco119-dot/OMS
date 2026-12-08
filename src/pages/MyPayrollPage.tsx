@@ -6,7 +6,7 @@ import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialo
 import { MonthPicker } from '../components/forms/MonthPicker';
 import { PageShell } from '../components/layout/PageShell';
 import { ConfirmDialog } from '../components/ui/Actions';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { PayrollEstimateView } from '../features/payroll/PayrollEstimateView';
@@ -14,6 +14,7 @@ import { PayrollStatementView } from '../features/payroll/PayrollStatementView';
 import { PayrollReferenceWatermark } from '../features/payroll/PayrollReferenceWatermark';
 import { payrollMonthEndDate } from '../features/payroll/monthSelection';
 import { formatMoney, todayInChina, type PayrollEstimate } from '../features/payroll/model';
+import { fetchWithCache, getCachedQuery, invalidateQueryCache } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
 import { useBusinessBack } from '../lib/useBusinessBack';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
@@ -30,6 +31,10 @@ const monthLabel = (month: string) => {
   const [year, value] = month.slice(0, 7).split('-');
   return `${year}年${Number(value)}月`;
 };
+
+const PAYROLL_SETTINGS_STALE_MS = 5 * 60_000;
+const PAYROLL_ESTIMATE_STALE_MS = 60_000;
+const PAYROLL_PAYSLIPS_STALE_MS = 45_000;
 
 export function MyPayrollPage() {
   const [params, setParams] = useSearchParams();
@@ -52,31 +57,51 @@ export function MyPayrollPage() {
 function EstimatePanel() {
   const auth = useAuth();
   const profileId = auth.profile?.id;
-  const [estimate, setEstimate] = useState<PayrollEstimate | null>(null);
-  const [settings, setSettings] = useState<PayrollVisibilitySettings | null>(null);
-  const settingsRef = useRef<PayrollVisibilitySettings | null>(null);
   const [month, setMonth] = useRememberedPageState('estimate-month', currentMonth());
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [message, setMessage] = useState('');
   const asOf = useMemo(() => payrollMonthEndDate(month, todayInChina()), [month]);
-  const load = useCallback(async () => {
-    if (!supabase || !profileId) { setStatus('error'); setMessage('账号或服务配置尚未就绪。'); return; }
-    setStatus('loading');
+  const estimateCacheKey = profileId ? `my-payroll-estimate:${profileId}:${asOf}` : '';
+  const cachedSettings = getCachedQuery<PayrollVisibilitySettings>('payroll-visibility-settings') ?? null;
+  const cachedEstimate = estimateCacheKey ? (getCachedQuery<PayrollEstimate>(estimateCacheKey) ?? null) : null;
+
+  const [estimate, setEstimate] = useState<PayrollEstimate | null>(() => cachedEstimate);
+  const [settings, setSettings] = useState<PayrollVisibilitySettings | null>(() => cachedSettings);
+  const settingsRef = useRef<PayrollVisibilitySettings | null>(cachedSettings);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(() => (cachedEstimate ? 'ready' : 'loading'));
+  const [message, setMessage] = useState('');
+
+  const load = useCallback(async (force = false) => {
+    if (!supabase || !profileId || !estimateCacheKey) { setStatus('error'); setMessage('账号或服务配置尚未就绪。'); return; }
+    const cached = getCachedQuery<PayrollEstimate>(estimateCacheKey);
+    if (cached) {
+      setEstimate(cached);
+      setStatus('ready');
+    } else {
+      setStatus('loading');
+    }
     try {
-      const nextSettings = settingsRef.current ?? await loadPayrollVisibilitySettings(supabase);
+      // Parallelize visibility settings and estimate calculation instead of waiting sequentially.
+      const [nextSettings, nextEstimate] = await Promise.all([
+        settingsRef.current && !force
+          ? Promise.resolve(settingsRef.current)
+          : fetchWithCache('payroll-visibility-settings', () => loadPayrollVisibilitySettings(supabase!), { force, staleTimeMs: PAYROLL_SETTINGS_STALE_MS }),
+        fetchWithCache(estimateCacheKey, () => loadMyPayrollEstimate(supabase!, profileId, asOf), { force, staleTimeMs: PAYROLL_ESTIMATE_STALE_MS }),
+      ]);
       settingsRef.current = nextSettings;
       setSettings(nextSettings);
-      setEstimate(await loadMyPayrollEstimate(supabase, profileId, asOf));
+      setEstimate(nextEstimate);
       void recordSystemActivity(supabase, { module: 'payroll', view: 'estimate_detail', period: month, targetProfileId: profileId, context: { scope: 'self' } }).catch(() => undefined);
       setStatus('ready'); setMessage('');
-    } catch (error) { setMessage(error instanceof Error ? error.message : '暂时无法计算预估工资。'); setStatus('error'); }
-  }, [asOf, month, profileId]);
-  useEffect(() => { void load(); }, [load]);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '暂时无法计算预估工资。');
+      if (!cached) setStatus('error');
+    }
+  }, [asOf, estimateCacheKey, month, profileId]);
+  useEffect(() => { void load(false); }, [load]);
   const historyEnabled = Boolean(settings?.historyOpenNow && settings.historyMonths > 0);
   return <>
     <div className="ui-card p-3"><MonthPicker disabled={!settings} label="查看月份" maxMonth={currentMonth()} minMonth={historyEnabled && settings ? shiftMonth(currentMonth(), -settings.historyMonths) : currentMonth()} onChange={setMonth} value={month} /></div>
-    {status === 'loading' ? <LoadingState label="正在计算所选月份的预估工资" /> : null}
-    {status === 'error' ? <ErrorState message={message} onRetry={() => void load()} /> : null}
+    {status === 'loading' ? <div className="space-y-2.5" role="status" aria-label="正在计算所选月份的预估工资"><SkeletonCard lines={3} /><SkeletonCard lines={4} /></div> : null}
+    {status === 'error' ? <ErrorState message={message} onRetry={() => void load(true)} /> : null}
     {status === 'ready' && estimate ? <PayrollReferenceWatermark><PayrollEstimateView estimate={estimate} showAwardRules={false} /></PayrollReferenceWatermark> : null}
   </>;
 }
@@ -86,25 +111,40 @@ function PayslipPanel() {
   const profileId = auth.profile?.id;
   const [params, setParams] = useSearchParams();
   const close = useBusinessBack('/app/payroll?tab=payslips');
-  const [items, setItems] = useState<PayrollPayslip[]>([]);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const cacheKey = profileId ? `my-payroll-payslips:${profileId}` : '';
+  const cachedItems = cacheKey ? getCachedQuery<PayrollPayslip[]>(cacheKey) : undefined;
+  const [items, setItems] = useState<PayrollPayslip[]>(() => cachedItems ?? []);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(() => (cachedItems ? 'ready' : 'loading'));
   const [confirming, setConfirming] = useState<PayrollPayslip | null>(null);
   const [feedback, setFeedback] = useState('');
   const selected = items.find((item) => item.id === params.get('payslip'));
-  const load = useCallback(async () => {
-    if (!supabase || !profileId) { setStatus('error'); return; }
-    setStatus('loading');
-    try { setItems(await loadMyPayrollPayslips(supabase, profileId)); setStatus('ready'); void recordSystemActivity(supabase, { module: 'payroll', view: 'payslip_list', targetProfileId: profileId, context: { scope: 'self' } }).catch(() => undefined); }
-    catch { setStatus('error'); }
-  }, [profileId]);
-  useEffect(() => { void load(); }, [load]);
+  const load = useCallback(async (force = false) => {
+    if (!supabase || !profileId || !cacheKey) { setStatus('error'); return; }
+    const cached = getCachedQuery<PayrollPayslip[]>(cacheKey);
+    if (cached) {
+      setItems(cached);
+      setStatus('ready');
+    } else {
+      setStatus('loading');
+    }
+    try {
+      const next = await fetchWithCache(cacheKey, () => loadMyPayrollPayslips(supabase!, profileId), { force, staleTimeMs: PAYROLL_PAYSLIPS_STALE_MS });
+      setItems(next);
+      setStatus('ready');
+      void recordSystemActivity(supabase, { module: 'payroll', view: 'payslip_list', targetProfileId: profileId, context: { scope: 'self' } }).catch(() => undefined);
+    } catch {
+      if (!cached) setStatus('error');
+    }
+  }, [cacheKey, profileId]);
+  useEffect(() => { void load(false); }, [load]);
   useEffect(() => { if (!supabase || !profileId || !selected) return; void recordSystemActivity(supabase, { module: 'payroll', view: 'payslip_detail', period: selected.payroll_month.slice(0, 7), targetProfileId: profileId, context: { scope: 'self' } }).catch(() => undefined); }, [profileId, selected]);
-  const open = (id: string) => { const copy = new URLSearchParams(params); copy.set('tab','payslips'); copy.set('payslip',id); setParams(copy); };
+  const open = (id: string) => { const copy = new URLSearchParams(params); copy.set('tab', 'payslips'); copy.set('payslip', id); setParams(copy); };
   const confirm = async () => {
     if (!supabase || !confirming) return;
     const id = confirming.id; setConfirming(null);
     try {
       await confirmPayrollPayslip(supabase, id);
+      invalidateQueryCache('my-payroll-payslips:');
       setItems((current) => current.map((item) => item.id === id ? { ...item, status: 'confirmed', confirmed_at: new Date().toISOString() } : item));
       setFeedback('工资单已确认，对应待办已完成。');
       window.dispatchEvent(new Event('storehub:todos-changed'));
@@ -120,8 +160,8 @@ function PayslipPanel() {
     <ActionFeedbackDialog message={feedback} onClose={() => setFeedback('')} open={Boolean(feedback)} title="工资单处理结果" tone="success" />
   </>;
   return <>
-    {status === 'loading' ? <LoadingState label="正在加载工资单" /> : null}
-    {status === 'error' ? <ErrorState message="暂时无法加载工资单。" onRetry={() => void load()} /> : null}
+    {status === 'loading' ? <div className="space-y-2.5" role="status" aria-label="正在加载工资单"><SkeletonCard lines={3} /><SkeletonCard lines={3} /></div> : null}
+    {status === 'error' ? <ErrorState message="暂时无法加载工资单。" onRetry={() => void load(true)} /> : null}
     {status === 'ready' && !items.length ? <EmptyState description="暂未推送" icon={FileText} title="暂无工资单" /> : null}
     {status === 'ready' ? <PayrollReferenceWatermark><section className="space-y-2">{items.map((item) => <article className="ui-card p-4" key={item.id}><div className="flex items-start justify-between gap-3"><div><b>{monthLabel(item.payroll_month)}工资单</b><p className="mt-1 text-xs text-slate-500">发放：{item.issued_at ? new Date(item.issued_at).toLocaleString('zh-CN') : '尚未发送'}</p></div><StatusBadge tone={item.status === 'confirmed' ? 'success' : 'warning'}>{item.status === 'confirmed' ? '已确认' : '待确认'}</StatusBadge></div><div className="mt-3 flex items-end justify-between gap-3"><div><span className="text-xs text-slate-500">实发金额</span><strong className="mt-0.5 block text-xl tabular-nums">{formatMoney(item.estimate.dataComplete ? item.estimate.estimatedPayable : item.estimate.knownEstimatedPayable)}</strong></div><button className={item.status === 'issued' ? 'ui-button-primary' : 'ui-button-secondary'} onClick={() => open(item.id)} type="button">{item.status === 'issued' ? '查看并确认' : '查看工资单'}</button></div></article>)}</section></PayrollReferenceWatermark> : null}
     <ActionFeedbackDialog message={feedback} onClose={() => setFeedback('')} open={Boolean(feedback)} title="工资单处理结果" tone="success" />

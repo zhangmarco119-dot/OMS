@@ -1,58 +1,71 @@
+import { Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 
 import { AppLayout } from './components/layout/AppLayout';
+import { RoutePageFallback } from './components/ui/Feedback';
 import { ProtectedRoute } from './features/auth/ProtectedRoute';
-import { AccountPage } from './pages/AccountPage';
-import { AboutSystemPage } from './pages/AboutSystemPage';
-import { AdminAnalyticsPage } from './pages/AdminAnalyticsPage';
-import { AdminAiReviewPage } from './pages/AdminAiReviewPage';
-import { AdminAttendanceDetailPage } from './pages/AdminAttendanceDetailPage';
-import { AdminAttendancePage } from './pages/AdminAttendancePage';
-import { AdminPayrollPage } from './pages/AdminPayrollPage';
-import { AdminOperationLogsPage } from './pages/AdminOperationLogsPage';
-import { AdminLegacyRedirect } from './pages/AdminLegacyRedirect';
-import { AdminProductsPage, AdminUsersPage } from './pages/AdminPage';
-import { AdminProductCorrectionTaskPage } from './pages/AdminProductCorrectionTaskPage';
-import { AdminAnnouncementsPage, AdminSopsPage } from './pages/AdminContentPage';
-import { AdminArrivalDetailPage } from './pages/AdminArrivalDetailPage';
-import { AdminArrivalsPage } from './pages/AdminArrivalsPage';
-import { AdminArrivalSummaryPage } from './pages/AdminArrivalSummaryPage';
-import { AdminTaskTemplatesPage } from './pages/AdminTaskTemplatesPage';
-import { AdminTaxAccountingPage } from './pages/AdminTaxAccountingPage';
-import { AdminV2TaskReviewPage } from './pages/AdminV2TaskReviewPage';
-import { AdminV2TaskPublishPage, AdminV2TasksPage } from './pages/AdminV2TasksPage';
-import { ArrivalEntryPage } from './pages/ArrivalEntryPage';
-import { ArrivalCorrectionPage } from './pages/ArrivalCorrectionPage';
-import { ArrivalCorrectionReviewPage } from './pages/ArrivalCorrectionReviewPage';
-import { ArrivalHistoryPage } from './pages/ArrivalHistoryPage';
-import { ArrivalReportDetailPage } from './pages/ArrivalReportDetailPage';
-import { ArrivalSuccessPage } from './pages/ArrivalSuccessPage';
-import { AnnouncementsPage } from './pages/AnnouncementsPage';
-import { AnnouncementDetailPage } from './pages/AnnouncementDetailPage';
+import { lazyWithRetry, routeLoaders } from './lib/routePrefetch';
 import { AppMenuPage } from './pages/AppMenuPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { HistoryTaskDetailPage } from './pages/HistoryTaskDetailPage';
 import { LoginPage } from './pages/LoginPage';
-import { ManagerEmployeeManagementPage } from './pages/ManagerEmployeeManagementPage';
-import { MyAttendancePage } from './pages/MyAttendancePage';
-import { MyPayrollPage } from './pages/MyPayrollPage';
-import { ManagerPayrollConfirmationPage } from './pages/ManagerPayrollConfirmationPage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { OperationsHistoryPage } from './pages/OperationsHistoryPage';
-import { OvertimePage } from './pages/OvertimePage';
-import { OperationReportDetailPage } from './pages/OperationReportDetailPage';
-import { OperationReportsPage } from './pages/OperationReportsPage';
-import { ProductRegistrationPage } from './pages/ProductRegistrationPage';
 import { RouteErrorPage } from './pages/RouteErrorPage';
-import { ScheduleBoardPage } from './pages/ScheduleBoardPage';
-import { SopLibraryPage } from './pages/SopLibraryPage';
-import { SopDetailPage } from './pages/SopDetailPage';
-import { SystemManualPage } from './pages/SystemManualPage';
-import { TaskRoutePage } from './pages/TaskRoutePage';
-import { TodoPage } from './pages/TodoPage';
-import { V2TaskCenterPage } from './pages/V2TaskCenterPage';
-import { V2TaskExecutionPage } from './pages/V2TaskExecutionPage';
+
+const AccountPage = lazyWithRetry(routeLoaders.account);
+const AboutSystemPage = lazyWithRetry(routeLoaders.about);
+const AdminAnalyticsPage = lazyWithRetry(routeLoaders.adminAnalytics);
+const AdminAiReviewPage = lazyWithRetry(routeLoaders.adminAiReview);
+const AdminAttendanceDetailPage = lazyWithRetry(routeLoaders.adminAttendanceDetail);
+const AdminAttendancePage = lazyWithRetry(routeLoaders.adminAttendance);
+const AdminPayrollPage = lazyWithRetry(routeLoaders.adminPayroll);
+const AdminOperationLogsPage = lazyWithRetry(routeLoaders.adminOperationLogs);
+const AdminLegacyRedirect = lazyWithRetry(routeLoaders.adminLegacy);
+const AdminProductsPage = lazyWithRetry(routeLoaders.adminProducts);
+const AdminUsersPage = lazyWithRetry(routeLoaders.adminUsers);
+const AdminProductCorrectionTaskPage = lazyWithRetry(routeLoaders.adminProductCorrection);
+const AdminAnnouncementsPage = lazyWithRetry(routeLoaders.adminAnnouncements);
+const AdminSopsPage = lazyWithRetry(routeLoaders.adminSops);
+const AdminArrivalDetailPage = lazyWithRetry(routeLoaders.adminArrivalDetail);
+const AdminArrivalsPage = lazyWithRetry(routeLoaders.adminArrivals);
+const AdminArrivalSummaryPage = lazyWithRetry(routeLoaders.adminArrivalSummary);
+const AdminTaskTemplatesPage = lazyWithRetry(routeLoaders.adminTaskTemplates);
+const AdminTaxAccountingPage = lazyWithRetry(routeLoaders.adminTaxAccounting);
+const AdminV2TaskReviewPage = lazyWithRetry(routeLoaders.adminV2TaskReview);
+const AdminV2TaskPublishPage = lazyWithRetry(routeLoaders.adminV2TaskPublish);
+const AdminV2TasksPage = lazyWithRetry(routeLoaders.adminV2Tasks);
+const ArrivalEntryPage = lazyWithRetry(routeLoaders.arrivalEntry);
+const ArrivalCorrectionPage = lazyWithRetry(routeLoaders.arrivalCorrection);
+const ArrivalCorrectionReviewPage = lazyWithRetry(routeLoaders.arrivalCorrectionReview);
+const ArrivalHistoryPage = lazyWithRetry(routeLoaders.arrivalHistory);
+const ArrivalReportDetailPage = lazyWithRetry(routeLoaders.arrivalReportDetail);
+const ArrivalSuccessPage = lazyWithRetry(routeLoaders.arrivalSuccess);
+const AnnouncementsPage = lazyWithRetry(routeLoaders.announcements);
+const AnnouncementDetailPage = lazyWithRetry(routeLoaders.announcementDetail);
+const HistoryPage = lazyWithRetry(routeLoaders.history);
+const HistoryTaskDetailPage = lazyWithRetry(routeLoaders.historyDetail);
+const ManagerEmployeeManagementPage = lazyWithRetry(routeLoaders.managerEmployees);
+const MyAttendancePage = lazyWithRetry(routeLoaders.myAttendance);
+const MyPayrollPage = lazyWithRetry(routeLoaders.myPayroll);
+const ManagerPayrollConfirmationPage = lazyWithRetry(routeLoaders.managerPayrollConfirm);
+const OperationsHistoryPage = lazyWithRetry(routeLoaders.operationsHistory);
+const OvertimePage = lazyWithRetry(routeLoaders.overtime);
+const OperationReportDetailPage = lazyWithRetry(routeLoaders.operationReportDetail);
+const OperationReportsPage = lazyWithRetry(routeLoaders.operationReports);
+const ProductRegistrationPage = lazyWithRetry(routeLoaders.productRegistration);
+const ScheduleBoardPage = lazyWithRetry(routeLoaders.scheduleBoard);
+const SopLibraryPage = lazyWithRetry(routeLoaders.sopLibrary);
+const SopDetailPage = lazyWithRetry(routeLoaders.sopDetail);
+const SystemManualPage = lazyWithRetry(routeLoaders.systemManual);
+const TaskRoutePage = lazyWithRetry(routeLoaders.taskRoute);
+const TodoPage = lazyWithRetry(routeLoaders.todo);
+const V2TaskCenterPage = lazyWithRetry(routeLoaders.v2TaskCenter);
+const V2TaskExecutionPage = lazyWithRetry(routeLoaders.v2TaskExecution);
+
+const withLazy = (element: ReactNode) => (
+  <Suspense fallback={<RoutePageFallback />}>
+    {element}
+  </Suspense>
+);
 
 export const router = createBrowserRouter([
   {
@@ -78,79 +91,95 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <DashboardPage /> },
       { path: 'messages', element: <DashboardPage /> },
-      { path: 'inventory', element: <TaskRoutePage mode="inventory" /> },
-      { path: 'order', element: <TaskRoutePage mode="order" /> },
-      { path: 'arrivals', element: <ArrivalEntryPage /> },
-      { path: 'arrivals/history', element: <ArrivalHistoryPage /> },
-      { path: 'arrivals/corrections/:requestId/review', element: <ArrivalCorrectionReviewPage /> },
-      { path: 'arrivals/:reportId/correct', element: <ArrivalCorrectionPage /> },
-      { path: 'arrivals/:reportId/success', element: <ArrivalSuccessPage /> },
-      { path: 'arrivals/:reportId', element: <ArrivalReportDetailPage /> },
-      { path: 'tasks', element: <V2TaskCenterPage /> },
-      { path: 'tasks/:taskId', element: <V2TaskExecutionPage /> },
-      { path: 'notices', element: <AnnouncementsPage /> },
-      { path: 'notices/:noticeId', element: <AnnouncementDetailPage /> },
-      { path: 'sops', element: <SopLibraryPage /> },
-      { path: 'sops/:sopId', element: <SopDetailPage /> },
-      { path: 'history', element: <HistoryPage /> },
-      { path: 'history/:taskId', element: <HistoryTaskDetailPage /> },
-      { path: 'operations-history', element: <OperationsHistoryPage /> },
-      { path: 'attendance', element: <MyAttendancePage /> },
-      { path: 'schedules', element: <ScheduleBoardPage /> },
-      { path: 'payroll', element: <MyPayrollPage /> },
-      { path: 'payroll-confirmations/:payslipId', element: <ProtectedRoute requireTaskReviewer><ManagerPayrollConfirmationPage /></ProtectedRoute> },
-      { path: 'overtime', element: <OvertimePage /> },
-      { path: 'operation-reports', element: <OperationReportsPage /> },
-      { path: 'operation-reports/:reportId', element: <OperationReportDetailPage /> },
-      { path: 'product-registrations', element: <ProductRegistrationPage /> },
-      { path: 'account', element: <AccountPage /> },
-      { path: 'account/about', element: <ProtectedRoute><AboutSystemPage /></ProtectedRoute> },
-      { path: 'account/about/manual/:manualSlug', element: <ProtectedRoute><SystemManualPage /></ProtectedRoute> },
+      { path: 'inventory', element: withLazy(<TaskRoutePage mode="inventory" />) },
+      { path: 'order', element: withLazy(<TaskRoutePage mode="order" />) },
+      { path: 'arrivals', element: withLazy(<ArrivalEntryPage />) },
+      { path: 'arrivals/history', element: withLazy(<ArrivalHistoryPage />) },
+      { path: 'arrivals/corrections/:requestId/review', element: withLazy(<ArrivalCorrectionReviewPage />) },
+      { path: 'arrivals/:reportId/correct', element: withLazy(<ArrivalCorrectionPage />) },
+      { path: 'arrivals/:reportId/success', element: withLazy(<ArrivalSuccessPage />) },
+      { path: 'arrivals/:reportId', element: withLazy(<ArrivalReportDetailPage />) },
+      { path: 'tasks', element: withLazy(<V2TaskCenterPage />) },
+      { path: 'tasks/:taskId', element: withLazy(<V2TaskExecutionPage />) },
+      { path: 'notices', element: withLazy(<AnnouncementsPage />) },
+      { path: 'notices/:noticeId', element: withLazy(<AnnouncementDetailPage />) },
+      { path: 'sops', element: withLazy(<SopLibraryPage />) },
+      { path: 'sops/:sopId', element: withLazy(<SopDetailPage />) },
+      { path: 'history', element: withLazy(<HistoryPage />) },
+      { path: 'history/:taskId', element: withLazy(<HistoryTaskDetailPage />) },
+      { path: 'operations-history', element: withLazy(<OperationsHistoryPage />) },
+      { path: 'attendance', element: withLazy(<MyAttendancePage />) },
+      { path: 'schedules', element: withLazy(<ScheduleBoardPage />) },
+      { path: 'payroll', element: withLazy(<MyPayrollPage />) },
+      { path: 'payroll-confirmations/:payslipId', element: <ProtectedRoute requireTaskReviewer>{withLazy(<ManagerPayrollConfirmationPage />)}</ProtectedRoute> },
+      { path: 'overtime', element: withLazy(<OvertimePage />) },
+      { path: 'operation-reports', element: withLazy(<OperationReportsPage />) },
+      { path: 'operation-reports/:reportId', element: withLazy(<OperationReportDetailPage />) },
+      { path: 'product-registrations', element: withLazy(<ProductRegistrationPage />) },
+      { path: 'account', element: withLazy(<AccountPage />) },
+      { path: 'account/about', element: <ProtectedRoute>{withLazy(<AboutSystemPage />)}</ProtectedRoute> },
+      { path: 'account/about/manual/:manualSlug', element: <ProtectedRoute>{withLazy(<SystemManualPage />)}</ProtectedRoute> },
       { path: 'menu', element: <AppMenuPage /> },
-      { path: 'manager/employees', element: <ManagerEmployeeManagementPage /> },
+      { path: 'manager/employees', element: withLazy(<ManagerEmployeeManagementPage />) },
       { path: 'workbench', element: <AppMenuPage /> },
-      { path: 'todos', element: <TodoPage /> },
+      { path: 'todos', element: withLazy(<TodoPage />) },
       {
         path: 'admin',
         element: (
           <ProtectedRoute requireAdmin>
-            <AdminLegacyRedirect />
+            {withLazy(<AdminLegacyRedirect />)}
           </ProtectedRoute>
         ),
       },
-      { path: 'admin/products', element: <ProtectedRoute requireAdmin><AdminProductsPage /></ProtectedRoute> },
-      { path: 'admin/product-registrations', element: <ProtectedRoute requireAdmin><ProductRegistrationPage adminView /></ProtectedRoute> },
-      { path: 'admin/ai-review', element: <ProtectedRoute requireAdmin><AdminAiReviewPage /></ProtectedRoute> },
-      { path: 'admin/products/correction-task', element: <ProtectedRoute requireAdmin><AdminProductCorrectionTaskPage /></ProtectedRoute> },
-      { path: 'admin/users', element: <ProtectedRoute requireAdmin><AdminUsersPage /></ProtectedRoute> },
+      { path: 'admin/products', element: <ProtectedRoute requireAdmin>{withLazy(<AdminProductsPage />)}</ProtectedRoute> },
+      { path: 'admin/product-registrations', element: <ProtectedRoute requireAdmin>{withLazy(<ProductRegistrationPage adminView />)}</ProtectedRoute> },
+      { path: 'admin/ai-review', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAiReviewPage />)}</ProtectedRoute> },
+      { path: 'admin/products/correction-task', element: <ProtectedRoute requireAdmin>{withLazy(<AdminProductCorrectionTaskPage />)}</ProtectedRoute> },
+      { path: 'admin/users', element: <ProtectedRoute requireAdmin>{withLazy(<AdminUsersPage />)}</ProtectedRoute> },
       {
         path: 'admin/arrivals',
-        element: <ProtectedRoute requireAdmin><AdminArrivalsPage /></ProtectedRoute>,
+        element: (
+          <ProtectedRoute requireAdmin>
+            {withLazy(<AdminArrivalsPage />)}
+          </ProtectedRoute>
+        ),
       },
       {
         path: 'admin/arrivals/summary',
-        element: <ProtectedRoute requireAdmin><AdminArrivalSummaryPage /></ProtectedRoute>,
+        element: (
+          <ProtectedRoute requireAdmin>
+            {withLazy(<AdminArrivalSummaryPage />)}
+          </ProtectedRoute>
+        ),
       },
       {
         path: 'admin/arrivals/:reportId',
-        element: <ProtectedRoute requireAdmin><AdminArrivalDetailPage /></ProtectedRoute>,
+        element: (
+          <ProtectedRoute requireAdmin>
+            {withLazy(<AdminArrivalDetailPage />)}
+          </ProtectedRoute>
+        ),
       },
       {
         path: 'admin/task-templates',
-        element: <ProtectedRoute requireAdmin><AdminTaskTemplatesPage /></ProtectedRoute>,
+        element: (
+          <ProtectedRoute requireAdmin>
+            {withLazy(<AdminTaskTemplatesPage />)}
+          </ProtectedRoute>
+        ),
       },
-      { path: 'admin/tasks', element: <ProtectedRoute requireAdmin><AdminV2TasksPage /></ProtectedRoute> },
-      { path: 'admin/tasks/publish', element: <ProtectedRoute requireAdmin><AdminV2TaskPublishPage /></ProtectedRoute> },
-      { path: 'admin/tasks/:taskId', element: <ProtectedRoute requireTaskReviewer><AdminV2TaskReviewPage /></ProtectedRoute> },
+      { path: 'admin/tasks', element: <ProtectedRoute requireAdmin>{withLazy(<AdminV2TasksPage />)}</ProtectedRoute> },
+      { path: 'admin/tasks/publish', element: <ProtectedRoute requireAdmin>{withLazy(<AdminV2TaskPublishPage />)}</ProtectedRoute> },
+      { path: 'admin/tasks/:taskId', element: <ProtectedRoute requireTaskReviewer>{withLazy(<AdminV2TaskReviewPage />)}</ProtectedRoute> },
       { path: 'admin/content', element: <ProtectedRoute requireAdmin><Navigate to="/app/admin/announcements" replace /></ProtectedRoute> },
-      { path: 'admin/announcements', element: <ProtectedRoute requireAdmin><AdminAnnouncementsPage /></ProtectedRoute> },
-      { path: 'admin/sops', element: <ProtectedRoute requireAdmin><AdminSopsPage /></ProtectedRoute> },
-      { path: 'admin/analytics', element: <ProtectedRoute requireAdmin><AdminAnalyticsPage /></ProtectedRoute> },
-      { path: 'admin/attendance', element: <ProtectedRoute requireAdmin><AdminAttendancePage /></ProtectedRoute> },
-      { path: 'admin/attendance/:profileId', element: <ProtectedRoute requireAdmin><AdminAttendanceDetailPage /></ProtectedRoute> },
-      { path: 'admin/payroll', element: <ProtectedRoute requireAdmin><AdminPayrollPage /></ProtectedRoute> },
-      { path: 'admin/tax-accounting', element: <ProtectedRoute requireAdmin><AdminTaxAccountingPage /></ProtectedRoute> },
-      { path: 'admin/operation-logs', element: <ProtectedRoute requireAdmin><AdminOperationLogsPage /></ProtectedRoute> },
+      { path: 'admin/announcements', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAnnouncementsPage />)}</ProtectedRoute> },
+      { path: 'admin/sops', element: <ProtectedRoute requireAdmin>{withLazy(<AdminSopsPage />)}</ProtectedRoute> },
+      { path: 'admin/analytics', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAnalyticsPage />)}</ProtectedRoute> },
+      { path: 'admin/attendance', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAttendancePage />)}</ProtectedRoute> },
+      { path: 'admin/attendance/:profileId', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAttendanceDetailPage />)}</ProtectedRoute> },
+      { path: 'admin/payroll', element: <ProtectedRoute requireAdmin>{withLazy(<AdminPayrollPage />)}</ProtectedRoute> },
+      { path: 'admin/tax-accounting', element: <ProtectedRoute requireAdmin>{withLazy(<AdminTaxAccountingPage />)}</ProtectedRoute> },
+      { path: 'admin/operation-logs', element: <ProtectedRoute requireAdmin>{withLazy(<AdminOperationLogsPage />)}</ProtectedRoute> },
     ],
   },
   {

@@ -26,6 +26,8 @@ import { SegmentedControl } from '../../components/ui/FormField';
 import { MetricCard, SectionCard, SectionHeader } from '../../components/ui/Surface';
 import { useAuth } from '../auth/AuthContext';
 import { formatMoney, todayInChina, type AdminPayrollSummary } from '../payroll/model';
+import { fetchWithCache, getCachedQuery, invalidateQueryCache, todoSummaryCacheKey } from '../../lib/queryCache';
+import { prefetchRoute } from '../../lib/routePrefetch';
 import { supabase } from '../../lib/supabase';
 import { loadAdminOperationOverview, type AdminOperationOverview } from '../../services/admin-operation-overview.service';
 import { loadAdminPayrollEstimates } from '../../services/payroll.service';
@@ -77,22 +79,47 @@ const quickActions = [
   { icon: BarChart3, label: '运营统计', to: '/app/admin/analytics', tint: 'bg-slate-100 text-slate-700' },
 ] as const;
 
+interface AdminCoreSnapshot {
+  overview: AdminOperationOverview;
+  payrollSummary: AdminPayrollSummary;
+  summary: TodoSummary;
+}
+
+interface AdminStatsSnapshot {
+  closures: StoreClosure[];
+  payrollStats: PayrollStatistics | null;
+}
+
+const ADMIN_CORE_STALE_MS = 30_000;
+const ADMIN_STATS_STALE_MS = 60_000;
+const ADMIN_ANALYTICS_STALE_MS = 45_000;
+
 export function AdminOperationBoard() {
   const auth = useAuth();
   const today = useMemo(() => todayInChina(), []);
   const monthStart = `${today.slice(0, 7)}-01`;
+  const profileId = auth.profile?.id ?? '';
+  const coreCacheKey = profileId ? `admin-board-core:${profileId}:${today}` : '';
+  const statsCacheKey = profileId ? `admin-board-stats:${profileId}:${monthStart}:${today}` : '';
+  const todoKey = profileId ? todoSummaryCacheKey({ isAdmin: true, profileId }) : '';
 
   const [period, setPeriod] = useState<BoardPeriod>('7d');
-  const [overview, setOverview] = useState<AdminOperationOverview | null>(null);
-  const [summary, setSummary] = useState<TodoSummary | null>(null);
-  const [payrollSummary, setPayrollSummary] = useState<AdminPayrollSummary | null>(null);
-  const [analytics, setAnalytics] = useState<V2Analytics | null>(null);
-  const [payrollStats, setPayrollStats] = useState<PayrollStatistics | null>(null);
-  const [closures, setClosures] = useState<StoreClosure[]>([]);
+  const initialAnalyticsKey = profileId ? `admin-board-analytics:${profileId}:${period}:${periodDateRange(today, period).dateFrom}:${periodDateRange(today, period).dateTo}` : '';
 
-  const [coreLoading, setCoreLoading] = useState(true);
-  const [analyticsLoading, setAnalyticsLoading] = useState(true);
-  const [statsLoading, setStatsLoading] = useState(true);
+  const cachedCore = coreCacheKey ? getCachedQuery<AdminCoreSnapshot>(coreCacheKey) : undefined;
+  const cachedStats = statsCacheKey ? getCachedQuery<AdminStatsSnapshot>(statsCacheKey) : undefined;
+  const cachedInitialAnalytics = initialAnalyticsKey ? getCachedQuery<V2Analytics>(initialAnalyticsKey) : undefined;
+
+  const [overview, setOverview] = useState<AdminOperationOverview | null>(() => cachedCore?.overview ?? null);
+  const [summary, setSummary] = useState<TodoSummary | null>(() => cachedCore?.summary ?? null);
+  const [payrollSummary, setPayrollSummary] = useState<AdminPayrollSummary | null>(() => cachedCore?.payrollSummary ?? null);
+  const [analytics, setAnalytics] = useState<V2Analytics | null>(() => cachedInitialAnalytics ?? null);
+  const [payrollStats, setPayrollStats] = useState<PayrollStatistics | null>(() => cachedStats?.payrollStats ?? null);
+  const [closures, setClosures] = useState<StoreClosure[]>(() => cachedStats?.closures ?? []);
+
+  const [coreLoading, setCoreLoading] = useState(() => !cachedCore);
+  const [analyticsLoading, setAnalyticsLoading] = useState(() => !cachedInitialAnalytics);
+  const [statsLoading, setStatsLoading] = useState(() => !cachedStats);
   const [refreshing, setRefreshing] = useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
@@ -101,21 +128,34 @@ export function AdminOperationBoard() {
   const coreSeqRef = useRef(0);
   const analyticsSeqRef = useRef(0);
 
-  const loadCoreAndStats = useCallback(async () => {
+  const loadCoreAndStats = useCallback(async (force = false) => {
     if (!supabase || !auth.profile) return;
     const seq = ++coreSeqRef.current;
-    setCoreLoading((prev) => prev && !overview);
-    setStatsLoading((prev) => prev && !payrollStats);
+    const hasCoreCache = Boolean(coreCacheKey && getCachedQuery<AdminCoreSnapshot>(coreCacheKey));
+    const hasStatsCache = Boolean(statsCacheKey && getCachedQuery<AdminStatsSnapshot>(statsCacheKey));
+    if (!hasCoreCache && !overview) setCoreLoading(true);
+    if (!hasStatsCache && !payrollStats) setStatsLoading(true);
 
-    const corePromise = Promise.all([
-      loadAdminOperationOverview(supabase),
-      loadTodoSummary(supabase, { isAdmin: true, profileId: auth.profile.id }),
-      loadAdminPayrollEstimates(supabase, { asOf: today }),
-    ]).then(([nextOverview, nextSummary, nextPayrollSummary]) => {
+    const corePromise = fetchWithCache<AdminCoreSnapshot>(
+      coreCacheKey,
+      async () => {
+        const [nextOverview, nextSummary, nextPayrollSummary] = await Promise.all([
+          loadAdminOperationOverview(supabase!),
+          fetchWithCache(
+            todoKey,
+            () => loadTodoSummary(supabase!, { isAdmin: true, profileId: auth.profile!.id }),
+            { force, staleTimeMs: 20_000 },
+          ),
+          loadAdminPayrollEstimates(supabase!, { asOf: today }),
+        ]);
+        return { overview: nextOverview, payrollSummary: nextPayrollSummary, summary: nextSummary };
+      },
+      { force, staleTimeMs: ADMIN_CORE_STALE_MS },
+    ).then((next) => {
       if (seq !== coreSeqRef.current) return;
-      setOverview(nextOverview);
-      setSummary(nextSummary);
-      setPayrollSummary(nextPayrollSummary);
+      setOverview(next.overview);
+      setSummary(next.summary);
+      setPayrollSummary(next.payrollSummary);
       setMessage(null);
       setCoreLoading(false);
     }).catch((error) => {
@@ -124,29 +164,50 @@ export function AdminOperationBoard() {
       setCoreLoading(false);
     });
 
-    const secondaryPromise = Promise.allSettled([
-      loadPayrollStatistics(supabase, monthStart, today),
-      loadStoreClosures(supabase),
-    ]).then(([statsResult, closuresResult]) => {
+    const secondaryPromise = fetchWithCache<AdminStatsSnapshot>(
+      statsCacheKey,
+      async () => {
+        const [statsResult, closuresResult] = await Promise.allSettled([
+          loadPayrollStatistics(supabase!, monthStart, today),
+          loadStoreClosures(supabase!),
+        ]);
+        return {
+          closures: closuresResult.status === 'fulfilled' && Array.isArray(closuresResult.value) ? closuresResult.value : [],
+          payrollStats: statsResult.status === 'fulfilled' && statsResult.value ? statsResult.value : null,
+        };
+      },
+      { force, staleTimeMs: ADMIN_STATS_STALE_MS },
+    ).then((next) => {
       if (seq !== coreSeqRef.current) return;
-      if (statsResult.status === 'fulfilled' && statsResult.value) {
-        setPayrollStats(statsResult.value);
-      }
-      if (closuresResult.status === 'fulfilled' && Array.isArray(closuresResult.value)) {
-        setClosures(closuresResult.value);
-      }
+      if (next.payrollStats) setPayrollStats(next.payrollStats);
+      setClosures(next.closures);
       setStatsLoading(false);
+    }).catch(() => {
+      if (seq === coreSeqRef.current) setStatsLoading(false);
     });
 
     await Promise.all([corePromise, secondaryPromise]);
-  }, [auth.profile, monthStart, overview, payrollStats, today]);
+  }, [auth.profile, coreCacheKey, monthStart, overview, payrollStats, statsCacheKey, today, todoKey]);
 
-  const loadAnalyticsForPeriod = useCallback(async (targetPeriod: BoardPeriod) => {
+  const loadAnalyticsForPeriod = useCallback(async (targetPeriod: BoardPeriod, force = false) => {
     if (!supabase || !auth.profile) return;
     const seq = ++analyticsSeqRef.current;
-    setAnalyticsLoading(true);
+    const range = periodDateRange(today, targetPeriod);
+    const cacheKey = `admin-board-analytics:${auth.profile.id}:${targetPeriod}:${range.dateFrom}:${range.dateTo}`;
+    const cached = getCachedQuery<V2Analytics>(cacheKey);
+    if (cached) {
+      setAnalytics(cached);
+      setAnalyticsLoading(false);
+      setAnalyticsError(null);
+    } else {
+      setAnalyticsLoading(true);
+    }
     try {
-      const next = await loadV2Analytics(supabase, periodDateRange(today, targetPeriod));
+      const next = await fetchWithCache(
+        cacheKey,
+        () => loadV2Analytics(supabase!, range),
+        { force, staleTimeMs: ADMIN_ANALYTICS_STALE_MS },
+      );
       if (seq !== analyticsSeqRef.current) return;
       setAnalytics(next);
       setAnalyticsError(null);
@@ -159,17 +220,18 @@ export function AdminOperationBoard() {
   }, [auth.profile, today]);
 
   useEffect(() => {
-    void loadCoreAndStats();
+    void loadCoreAndStats(false);
   }, [auth.profile, monthStart, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    void loadAnalyticsForPeriod(period);
+    void loadAnalyticsForPeriod(period, false);
   }, [loadAnalyticsForPeriod, period]);
 
   useEffect(() => {
     const refresh = () => {
-      void loadCoreAndStats();
-      void loadAnalyticsForPeriod(period);
+      invalidateQueryCache('admin-board-');
+      void loadCoreAndStats(true);
+      void loadAnalyticsForPeriod(period, true);
     };
     window.addEventListener('storehub:arrivals-changed', refresh);
     window.addEventListener('storehub:todos-changed', refresh);
@@ -182,7 +244,8 @@ export function AdminOperationBoard() {
   const handleManualRefresh = async () => {
     setRefreshing(true);
     try {
-      await Promise.all([loadCoreAndStats(), loadAnalyticsForPeriod(period)]);
+      invalidateQueryCache('admin-board-');
+      await Promise.all([loadCoreAndStats(true), loadAnalyticsForPeriod(period, true)]);
     } finally {
       setRefreshing(false);
     }
@@ -736,10 +799,15 @@ export function AdminOperationBoard() {
         <SectionCard>
           <SectionHeader description="常用管理模块一键直达。" title="快捷操作" />
           <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
-            {quickActions.map(({ icon: Icon, label, tint, to }) => (
+            {quickActions.map(({ icon: Icon, label, tint, to }) => {
+              const warm = () => prefetchRoute(to);
+              return (
               <Link
                 className="ui-interactive flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-2 py-2.5 text-center hover:border-brand-200 hover:bg-brand-50/40"
                 key={to}
+                onFocus={warm}
+                onPointerEnter={warm}
+                onTouchStart={warm}
                 to={to}
               >
                 <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${tint}`}>
@@ -747,7 +815,8 @@ export function AdminOperationBoard() {
                 </span>
                 <span className="line-clamp-1 text-xs font-bold text-slate-800">{label}</span>
               </Link>
-            ))}
+              );
+            })}
           </div>
         </SectionCard>
       </div>

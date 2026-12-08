@@ -54,6 +54,22 @@ export function SkeletonCard({ className, lines = 3 }: { className?: string; lin
   );
 }
 
+export function RoutePageFallback() {
+  return (
+    <section aria-busy="true" aria-label="正在加载页面" className="app-page-min-height px-4 pb-8 pt-4 sm:px-6 sm:pt-5 lg:px-8" role="status">
+      <div aria-hidden="true" className="route-loading-bar fixed inset-x-0 top-0 z-50 h-0.5 bg-brand-600/90" />
+      <div className="mx-auto flex max-w-5xl flex-col gap-3.5">
+        <div className="flex min-h-14 flex-col items-center justify-center gap-1.5 border-b border-slate-200/80 pb-3.5">
+          <div className="ui-skeleton h-3 w-20" />
+          <div className="ui-skeleton h-6 w-32" />
+        </div>
+        <SkeletonCard lines={3} />
+        <SkeletonCard lines={4} />
+      </div>
+    </section>
+  );
+}
+
 export function ErrorState({ message, onRetry, title = '暂时无法加载' }: { message: ReactNode; onRetry?: () => void; title?: ReactNode }) {
   return <div className="ui-card p-4 sm:p-5"><FeedbackBanner title={title} tone="danger">{message}</FeedbackBanner>{onRetry ? <button className="ui-button-secondary mt-3.5 w-full" onClick={onRetry} type="button"><RefreshCw className="h-4 w-4" aria-hidden="true" />重新加载</button> : null}</div>;
 }

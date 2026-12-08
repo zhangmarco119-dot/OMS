@@ -5,13 +5,14 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { PageShell } from '../components/layout/PageShell';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
 import { ConfirmDialog, IconButton } from '../components/ui/Actions';
-import { EmptyState, FeedbackBanner, StatusBadge } from '../components/ui/Feedback';
+import { EmptyState, FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { formatV2TaskDueAt, getV2TaskDisplayStatus, isV2TaskOverdue, v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
 import { useTaskDeadlineClock } from '../features/v2-tasks/useTaskDeadlineClock';
 import { TaskSubmissionTimeline } from '../features/v2-tasks/TaskSubmissionTimeline';
 import { reviewV2TasksBatch, type BatchTaskDecision } from '../features/v2-tasks/batchReview';
+import { fetchWithCache, getCachedQuery, getCachedQueryAge, invalidateQueryCache, setCachedQuery, todoSummaryCacheKey } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
 import { isV2TaskExecutionTodoForProfile, loadV2TaskRecipients, loadV2TaskTimeline, loadV2Tasks, type V2TaskListRow, type V2TaskTimelineEvent } from '../services/v2-tasks.service';
 import { loadNotices, type NoticeListItem } from '../services/v2-content.service';
@@ -46,24 +47,60 @@ const productCreationPatch = (value: unknown): Partial<ProductCreationReviewDraf
   return result;
 };
 
+interface TodoPageSnapshot {
+  arrivalCorrections: ArrivalCorrectionListItem[];
+  corrections: Database['public']['Tables']['attendance_missing_punch_todos']['Row'][];
+  feedback: ProductFeedbackRecord[];
+  feedbackCount: number;
+  managerPenalties: Database['public']['Tables']['notifications']['Row'][];
+  notices: NoticeListItem[];
+  overtime: Database['public']['Tables']['payroll_overtime_requests']['Row'][];
+  overtimeNames: Record<string, string>;
+  overtimeTerms: Record<string, string>;
+  payrollConfirmations: Database['public']['Tables']['notifications']['Row'][];
+  payslips: Database['public']['Tables']['payroll_payslips']['Row'][];
+  productCreationRequests: ProductCreationRequestRecord[];
+  taskSubmitterNames: Record<string, string>;
+  taskTimeline: V2TaskTimelineEvent[];
+  tasks: V2TaskListRow[];
+}
+
+const TODO_PAGE_STALE_MS = 20_000;
+
 export function TodoPage() {
   const auth = useAuth(); const isAdmin = auth.profile?.role === 'admin'; const isManager = auth.profile?.role === 'manager';
   const location = useLocation(); const navigate = useNavigate();
   const deadlineNow = useTaskDeadlineClock();
-  const [tasks, setTasks] = useState<V2TaskListRow[]>([]); const [feedbackCount, setFeedbackCount] = useState(0); const [feedback, setFeedback] = useState<ProductFeedbackRecord[]>([]); const [notices, setNotices] = useState<NoticeListItem[]>([]); const [overtime, setOvertime] = useState<Database['public']['Tables']['payroll_overtime_requests']['Row'][]>([]); const [overtimeNames, setOvertimeNames] = useState<Record<string, string>>({}); const [overtimeTerms, setOvertimeTerms] = useState<Record<string, string>>({}); const [message, setMessage] = useState<string | null>(null);
-  const [corrections, setCorrections] = useState<Database['public']['Tables']['attendance_missing_punch_todos']['Row'][]>([]);
-  const [payslips, setPayslips] = useState<Database['public']['Tables']['payroll_payslips']['Row'][]>([]);
-  const [payrollConfirmations, setPayrollConfirmations] = useState<Database['public']['Tables']['notifications']['Row'][]>([]);
-  const [managerPenalties, setManagerPenalties] = useState<Database['public']['Tables']['notifications']['Row'][]>([]);
+  const storeIds = auth.availableStores.map((store) => store.id);
+  const todoPageKey = auth.profile?.id
+    ? `todo-page:${auth.profile.id}:${isAdmin ? 'admin' : isManager ? 'manager' : 'staff'}:${auth.store?.id ?? 'none'}`
+    : '';
+  const summaryKey = auth.profile?.id
+    ? todoSummaryCacheKey({ isAdmin, isManager, profileId: auth.profile.id, storeId: auth.store?.id, storeIds })
+    : '';
+  const cachedSnapshot = todoPageKey ? getCachedQuery<TodoPageSnapshot>(todoPageKey) : undefined;
+
+  const [tasks, setTasks] = useState<V2TaskListRow[]>(() => cachedSnapshot?.tasks ?? []);
+  const [feedbackCount, setFeedbackCount] = useState(() => cachedSnapshot?.feedbackCount ?? 0);
+  const [feedback, setFeedback] = useState<ProductFeedbackRecord[]>(() => cachedSnapshot?.feedback ?? []);
+  const [notices, setNotices] = useState<NoticeListItem[]>(() => cachedSnapshot?.notices ?? []);
+  const [overtime, setOvertime] = useState<Database['public']['Tables']['payroll_overtime_requests']['Row'][]>(() => cachedSnapshot?.overtime ?? []);
+  const [overtimeNames, setOvertimeNames] = useState<Record<string, string>>(() => cachedSnapshot?.overtimeNames ?? {});
+  const [overtimeTerms, setOvertimeTerms] = useState<Record<string, string>>(() => cachedSnapshot?.overtimeTerms ?? {});
+  const [message, setMessage] = useState<string | null>(null);
+  const [corrections, setCorrections] = useState<Database['public']['Tables']['attendance_missing_punch_todos']['Row'][]>(() => cachedSnapshot?.corrections ?? []);
+  const [payslips, setPayslips] = useState<Database['public']['Tables']['payroll_payslips']['Row'][]>(() => cachedSnapshot?.payslips ?? []);
+  const [payrollConfirmations, setPayrollConfirmations] = useState<Database['public']['Tables']['notifications']['Row'][]>(() => cachedSnapshot?.payrollConfirmations ?? []);
+  const [managerPenalties, setManagerPenalties] = useState<Database['public']['Tables']['notifications']['Row'][]>(() => cachedSnapshot?.managerPenalties ?? []);
   const [completionMessage, setCompletionMessage] = useState('');
   const [feedbackBatchAction, setFeedbackBatchAction] = useState<'acknowledge' | 'confirm_delete' | null>(null);
   const [feedbackBatchBusy, setFeedbackBatchBusy] = useState(false);
   const [lifecycleReview, setLifecycleReview] = useState<{ action: 'confirm_archive' | 'confirm_delete' | 'ignore'; item: ProductFeedbackRecord } | null>(null);
   const [lifecycleReviewBusy, setLifecycleReviewBusy] = useState(false);
-  const [productCreationRequests, setProductCreationRequests] = useState<ProductCreationRequestRecord[]>([]);
-  const [arrivalCorrections, setArrivalCorrections] = useState<ArrivalCorrectionListItem[]>([]);
-  const [taskSubmitterNames, setTaskSubmitterNames] = useState<Record<string, string>>({});
-  const [taskTimeline, setTaskTimeline] = useState<V2TaskTimelineEvent[]>([]);
+  const [productCreationRequests, setProductCreationRequests] = useState<ProductCreationRequestRecord[]>(() => cachedSnapshot?.productCreationRequests ?? []);
+  const [arrivalCorrections, setArrivalCorrections] = useState<ArrivalCorrectionListItem[]>(() => cachedSnapshot?.arrivalCorrections ?? []);
+  const [taskSubmitterNames, setTaskSubmitterNames] = useState<Record<string, string>>(() => cachedSnapshot?.taskSubmitterNames ?? {});
+  const [taskTimeline, setTaskTimeline] = useState<V2TaskTimelineEvent[]>(() => cachedSnapshot?.taskTimeline ?? []);
   const [taskBatchMode, setTaskBatchMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [taskBatchAction, setTaskBatchAction] = useState<BatchTaskDecision | null>(null);
@@ -73,22 +110,59 @@ export function TodoPage() {
   const overtimeInFlight = useRef(new Set<string>());
   const [overtimeBusyIds, setOvertimeBusyIds] = useState<string[]>([]);
   const loadSequence = useRef(0);
-  const [todoDataLoaded, setTodoDataLoaded] = useState(false);
+  const [todoDataLoaded, setTodoDataLoaded] = useState(() => Boolean(cachedSnapshot));
+  const [refreshing, setRefreshing] = useState(false);
   const [creationReview, setCreationReview] = useState<{ aiSuggestionId?: string; approve: boolean; draft: ProductCreationReviewDraft; id: string; note: string } | null>(null);
-  const load = useCallback(async () => {
+
+  const load = useCallback(async (force = false) => {
     if (!supabase) return;
     const sequence = ++loadSequence.current;
-    setTodoDataLoaded(false);
+    if (force) {
+      setRefreshing(true);
+      invalidateQueryCache('todo-page:');
+      invalidateQueryCache('todo-summary:');
+    } else if (todoPageKey) {
+      const freshAge = getCachedQueryAge(todoPageKey);
+      const cached = freshAge !== null && freshAge < TODO_PAGE_STALE_MS ? getCachedQuery<TodoPageSnapshot>(todoPageKey) : undefined;
+      if (cached) {
+        setTasks(cached.tasks);
+        setSelectedTaskIds((current) => current.filter((id) => cached.tasks.some((task) => task.id === id)));
+        setFeedbackCount(cached.feedbackCount);
+        setFeedback(cached.feedback);
+        setNotices(cached.notices);
+        setOvertime(cached.overtime);
+        setOvertimeNames(cached.overtimeNames);
+        setOvertimeTerms(cached.overtimeTerms);
+        setCorrections(cached.corrections);
+        setPayslips(cached.payslips);
+        setMessage(null);
+        setProductCreationRequests(cached.productCreationRequests);
+        setTaskSubmitterNames(cached.taskSubmitterNames);
+        setTaskTimeline(cached.taskTimeline);
+        setArrivalCorrections(cached.arrivalCorrections);
+        setPayrollConfirmations(cached.payrollConfirmations);
+        setManagerPenalties(cached.managerPenalties);
+        setTodoDataLoaded(true);
+        return;
+      }
+    }
     try {
+      const currentStoreIds = auth.availableStores.map((store) => store.id);
       const [nextTasks, summary, nextNotices, nextFeedback, nextOvertime, nextCorrections, nextPayslips, nextCreationRequests, nextTaskRecipients, nextTaskTimeline, nextArrivalCorrections, nextPayrollConfirmations, nextManagerPenalties] = await Promise.all([
         loadV2Tasks(supabase, isAdmin || isManager ? undefined : auth.store?.id),
-        loadTodoSummary(supabase, { isAdmin, isManager, profileId: auth.profile?.id ?? '', storeId: auth.store?.id, storeIds: auth.availableStores.map((store) => store.id) }),
+        summaryKey
+          ? fetchWithCache(
+              summaryKey,
+              () => loadTodoSummary(supabase!, { isAdmin, isManager, profileId: auth.profile?.id ?? '', storeId: auth.store?.id, storeIds: currentStoreIds }),
+              { force, staleTimeMs: TODO_PAGE_STALE_MS },
+            )
+          : loadTodoSummary(supabase, { isAdmin, isManager, profileId: auth.profile?.id ?? '', storeId: auth.store?.id, storeIds: currentStoreIds }),
         isAdmin ? Promise.resolve([] as NoticeListItem[]) : loadNotices(supabase),
         isAdmin ? loadProductFeedbackRecords() : Promise.resolve([] as ProductFeedbackRecord[]),
-        isAdmin ? loadAllOvertimeRequests(supabase) : isManager ? loadManagerOvertimeRequests(supabase, auth.availableStores.map((store) => store.id)) : Promise.resolve([]),
+        isAdmin ? loadAllOvertimeRequests(supabase) : isManager ? loadManagerOvertimeRequests(supabase, currentStoreIds) : Promise.resolve([]),
         !isAdmin && auth.profile?.id ? loadMyAttendanceCorrectionTodos(supabase, auth.profile.id) : Promise.resolve([]),
         !isAdmin && auth.profile?.id ? loadMyPayrollPayslipTodos(supabase, auth.profile.id, isManager) : Promise.resolve([]),
-        isAdmin || isManager ? loadProductCreationRequests(isManager ? auth.availableStores.map((store) => store.id) : undefined) : Promise.resolve([]),
+        isAdmin || isManager ? loadProductCreationRequests(isManager ? currentStoreIds : undefined) : Promise.resolve([]),
         isAdmin || isManager ? loadV2TaskRecipients(supabase) : Promise.resolve([]),
         isAdmin || isManager ? loadV2TaskTimeline(supabase) : Promise.resolve([]),
         isAdmin || isManager ? loadPendingArrivalCorrections(supabase) : Promise.resolve([] as ArrivalCorrectionListItem[]),
@@ -106,19 +180,49 @@ export function TodoPage() {
         }
         return isV2TaskExecutionTodoForProfile(task, auth.profile?.id ?? '');
       });
-      setTasks(pendingTasks);
-      setSelectedTaskIds((current) => current.filter((id) => pendingTasks.some((task) => task.id === id)));
-      setFeedbackCount(summary.productFeedback); setFeedback(nextFeedback.filter((item) => item.feedback.status === 'open')); setNotices(nextNotices.filter((notice) => notice.requires_acknowledgment && notice.recipients.some((recipient) => recipient.profileId === auth.profile?.id && !recipient.acknowledgedAt))); setOvertime(approvableOvertime); setOvertimeNames(Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.display_name]))); setOvertimeTerms(Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.employment_type === 'part_time' ? '兼职工时' : '自主延时工作登记']))); setCorrections(nextCorrections); setPayslips(nextPayslips); setMessage(null);
-      setProductCreationRequests(nextCreationRequests);
-      setTaskSubmitterNames(Object.fromEntries(nextTaskRecipients.map((profile) => [profile.id, profile.display_name])));
-      setTaskTimeline(nextTaskTimeline);
-      setArrivalCorrections(nextArrivalCorrections);
-      setPayrollConfirmations(nextPayrollConfirmations);
-      setManagerPenalties(nextManagerPenalties);
+      const snapshot: TodoPageSnapshot = {
+        arrivalCorrections: nextArrivalCorrections,
+        corrections: nextCorrections,
+        feedback: nextFeedback.filter((item) => item.feedback.status === 'open'),
+        feedbackCount: summary.productFeedback,
+        managerPenalties: nextManagerPenalties,
+        notices: nextNotices.filter((notice) => notice.requires_acknowledgment && notice.recipients.some((recipient) => recipient.profileId === auth.profile?.id && !recipient.acknowledgedAt)),
+        overtime: approvableOvertime,
+        overtimeNames: Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.display_name])),
+        overtimeTerms: Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.employment_type === 'part_time' ? '兼职工时' : '自主延时工作登记'])),
+        payrollConfirmations: nextPayrollConfirmations,
+        payslips: nextPayslips,
+        productCreationRequests: nextCreationRequests,
+        taskSubmitterNames: Object.fromEntries(nextTaskRecipients.map((profile) => [profile.id, profile.display_name])),
+        taskTimeline: nextTaskTimeline,
+        tasks: pendingTasks,
+      };
+      if (todoPageKey) setCachedQuery(todoPageKey, snapshot);
+      setTasks(snapshot.tasks);
+      setSelectedTaskIds((current) => current.filter((id) => snapshot.tasks.some((task) => task.id === id)));
+      setFeedbackCount(snapshot.feedbackCount);
+      setFeedback(snapshot.feedback);
+      setNotices(snapshot.notices);
+      setOvertime(snapshot.overtime);
+      setOvertimeNames(snapshot.overtimeNames);
+      setOvertimeTerms(snapshot.overtimeTerms);
+      setCorrections(snapshot.corrections);
+      setPayslips(snapshot.payslips);
+      setMessage(null);
+      setProductCreationRequests(snapshot.productCreationRequests);
+      setTaskSubmitterNames(snapshot.taskSubmitterNames);
+      setTaskTimeline(snapshot.taskTimeline);
+      setArrivalCorrections(snapshot.arrivalCorrections);
+      setPayrollConfirmations(snapshot.payrollConfirmations);
+      setManagerPenalties(snapshot.managerPenalties);
       setTodoDataLoaded(true);
-    } catch (error) { if (sequence === loadSequence.current) setMessage(error instanceof Error ? error.message : '加载待办失败。'); }
-  }, [auth.availableStores, auth.profile?.id, auth.store?.id, isAdmin, isManager]);
-  useEffect(() => { void load(); return () => { loadSequence.current += 1; }; }, [load]);
+    } catch (error) {
+      if (sequence === loadSequence.current) setMessage(error instanceof Error ? error.message : '加载待办失败。');
+    } finally {
+      if (sequence === loadSequence.current) setRefreshing(false);
+    }
+  }, [auth.availableStores, auth.profile?.id, auth.store?.id, isAdmin, isManager, summaryKey, todoPageKey]);
+  useEffect(() => { void load(false); return () => { loadSequence.current += 1; }; }, [load]);
   useEffect(() => {
     const routeState = location.state as { aiProductCreationReview?: AiProductCreationReviewDraft } | null;
     const aiDraft = isAdmin ? routeState?.aiProductCreationReview : null;
@@ -197,7 +301,7 @@ export function TodoPage() {
         : `已同意 ${result.succeeded} 条货品删除申请。`;
       setFeedbackBatchAction(null);
       window.dispatchEvent(new Event('storehub:todos-changed'));
-      await load();
+      await load(true);
       if (failureMessage) setMessage(failureMessage);
       else setCompletionMessage(successMessage);
     } catch (error) {
@@ -218,7 +322,7 @@ export function TodoPage() {
           : `“${feedbackProductText(lifecycleReview.item.feedback)}”的申请已拒绝。`;
       setLifecycleReview(null);
       window.dispatchEvent(new Event('storehub:todos-changed'));
-      await load();
+      await load(true);
       setCompletionMessage(message);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '处理货品申请失败。');
@@ -237,7 +341,7 @@ export function TodoPage() {
       setCreationReview(null);
       setCompletionMessage(creationReview.approve ? '新增货品申请已通过，货品已加入货品库。' : '新增货品申请已拒绝。');
       window.dispatchEvent(new Event('storehub:todos-changed'));
-      await load();
+      await load(true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '处理新增货品申请失败。');
     }
@@ -281,6 +385,8 @@ export function TodoPage() {
     try {
       await reviewOvertimeRequest(supabase, id, 'approved', '');
       loadSequence.current += 1;
+      invalidateQueryCache('todo-page:');
+      invalidateQueryCache('todo-summary:');
       setOvertime((current) => current.filter((item) => item.id !== id));
       window.dispatchEvent(new Event('storehub:todos-changed'));
       window.dispatchEvent(new Event('storehub:notifications-changed'));
@@ -307,7 +413,7 @@ export function TodoPage() {
   return <PageShell eyebrow="门店运营系统" title="待办" contentGapClassName="gap-3.5">
     <SectionCard>
       <SectionHeader
-        action={<IconButton aria-label="刷新待办" onClick={() => void load()}><RefreshCw className="h-4 w-4" /></IconButton>}
+        action={<IconButton aria-label="刷新待办" disabled={refreshing} onClick={() => void load(true)}><RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-brand-600' : ''}`} /></IconButton>}
         description={totalVisibleTodos > 0 ? `当前共 ${totalVisibleTodos} 项待处理事项，点击下方标签可快速定位。` : '这里只显示需要实际处理的事项，普通历史通知不会计入。'}
         title="需要处理"
       />
@@ -333,6 +439,7 @@ export function TodoPage() {
       ) : null}
     </SectionCard>
     {message ? <FeedbackBanner tone="danger">{message}</FeedbackBanner> : null}
+    {!todoDataLoaded ? <div className="space-y-2.5" role="status" aria-label="正在加载待办"><SkeletonCard lines={3} /><SkeletonCard lines={3} /></div> : null}
     {notices.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-notices"><h2 className="text-sm font-bold text-slate-700">待确认公告</h2>{notices.map((notice) => <Link className="ui-card ui-interactive block border-l-4 border-brand-200 border-l-brand-500 bg-brand-50/30 p-4" key={notice.id} to={`/app/notices/${notice.id}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><b className="line-clamp-2 text-slate-900">{notice.title}</b><p className="mt-1 text-sm leading-5 text-slate-600">阅读公告后点击“确认已阅读”。</p></div><StatusBadge tone="success">待确认</StatusBadge></div></Link>)}</section> : null}
     {productReadRequests.length + productLifecycleRequests.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-feedback">
       <h2 className="text-sm font-bold text-slate-700">货品新增、修改、归档与删除审核</h2>
@@ -390,7 +497,7 @@ export function TodoPage() {
         </article>;
       })}
     </section> : null}
-    {tasks.length === 0 && feedbackCount === 0 && productCreationRequests.length === 0 && arrivalCorrections.length === 0 && payrollConfirmations.length === 0 && managerPenalties.length === 0 && notices.length === 0 && overtime.length === 0 && corrections.length === 0 && payslips.length === 0 ? <EmptyState description="新的任务审核、到货更正、货品申请、补卡提醒、店长罚单提醒、员工工资单确认提醒、工时审批或需确认公告会显示在这里。" icon={CheckCircle2} title="当前没有待办" /> : null}
+    {todoDataLoaded && tasks.length === 0 && feedbackCount === 0 && productCreationRequests.length === 0 && arrivalCorrections.length === 0 && payrollConfirmations.length === 0 && managerPenalties.length === 0 && notices.length === 0 && overtime.length === 0 && corrections.length === 0 && payslips.length === 0 ? <EmptyState description="新的任务审核、到货更正、货品申请、补卡提醒、店长罚单提醒、员工工资单确认提醒、工时审批或需确认公告会显示在这里。" icon={CheckCircle2} title="当前没有待办" /> : null}
     <ConfirmDialog confirmLabel={feedbackBatchAction === 'confirm_delete' ? '一键同意删除' : '一键标记已读'} danger={feedbackBatchAction === 'confirm_delete'} onCancel={() => setFeedbackBatchAction(null)} onConfirm={() => void runFeedbackBatch()} open={Boolean(feedbackBatchAction)} title={feedbackBatchAction === 'confirm_delete' ? '确认批量删除货品' : '确认批量已读'}>
       <p>{feedbackBatchAction === 'confirm_delete'
         ? `将同意当前 ${productDeletions.length} 条删除申请，并删除对应货品。此操作无法撤销。`

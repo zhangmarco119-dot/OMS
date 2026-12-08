@@ -3,12 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { IconButton } from '../components/ui/Actions';
-import { FeedbackBanner, StatusBadge } from '../components/ui/Feedback';
+import { FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { MetricCard, SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { AdminOperationBoard } from '../features/dashboard/AdminOperationBoard';
 import { formatMoney, todayInChina, type PayrollEstimate } from '../features/payroll/model';
 import { v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
+import { fetchWithCache, getCachedQuery, invalidateQueryCache, todoSummaryCacheKey } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
 import { loadNotifications, markNotificationRead, type UserNotification } from '../services/notifications.service';
 import { loadMyPayrollEstimate } from '../services/payroll.service';
@@ -42,58 +43,122 @@ export function DashboardPage() {
   return useAuth().profile?.role === 'admin' ? <AdminOperationBoard /> : <StaffDashboard />;
 }
 
+interface StaffHomeSnapshot {
+  notices: NoticeListItem[];
+  notifications: UserNotification[];
+  partTimePayroll: PayrollEstimate | null;
+  summary: TodoSummary;
+  tasks: V2TaskListRow[];
+}
+
+const STAFF_HOME_STALE_MS = 25_000;
+const STAFF_HOME_FOCUS_COOLDOWN_MS = 10_000;
+
 function StaffDashboard() {
   const auth = useAuth();
   const navigate = useNavigate();
   const todayLabel = useMemo(() => formatTodayLabel(), []);
-  const [notices, setNotices] = useState<NoticeListItem[]>([]);
-  const [notifications, setNotifications] = useState<UserNotification[]>([]);
-  const [tasks, setTasks] = useState<V2TaskListRow[]>([]);
-  const [summary, setSummary] = useState<TodoSummary | null>(null);
-  const [partTimePayroll, setPartTimePayroll] = useState<PayrollEstimate | null>(null);
+  const storeIds = useMemo(() => auth.availableStores.map((store) => store.id), [auth.availableStores]);
+  const homeCacheKey = auth.profile ? `staff-home:${auth.profile.id}:${auth.store?.id ?? 'none'}` : '';
+  const todoKey = auth.profile
+    ? todoSummaryCacheKey({
+        isAdmin: false,
+        isManager: auth.profile.role === 'manager',
+        profileId: auth.profile.id,
+        storeId: auth.store?.id,
+        storeIds,
+      })
+    : '';
+  const cachedHome = homeCacheKey ? getCachedQuery<StaffHomeSnapshot>(homeCacheKey) : undefined;
+
+  const [notices, setNotices] = useState<NoticeListItem[]>(() => cachedHome?.notices ?? []);
+  const [notifications, setNotifications] = useState<UserNotification[]>(() => cachedHome?.notifications ?? []);
+  const [tasks, setTasks] = useState<V2TaskListRow[]>(() => cachedHome?.tasks ?? []);
+  const [summary, setSummary] = useState<TodoSummary | null>(() => cachedHome?.summary ?? null);
+  const [partTimePayroll, setPartTimePayroll] = useState<PayrollEstimate | null>(() => cachedHome?.partTimePayroll ?? null);
+  const [initialLoading, setInitialLoading] = useState(() => !cachedHome);
+  const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const loadRequestIdRef = useRef(0);
+  const lastFocusRefreshRef = useRef(0);
   const readingNotificationIdsRef = useRef(new Set<string>());
   const [dismissedNoticeId, setDismissedNoticeId] = useState<string | null>(() => window.localStorage.getItem(`dismissed-home-notice:${auth.profile?.id ?? 'anonymous'}`));
 
-  const load = useCallback(async () => {
-    if (!supabase || !auth.profile) return;
+  const load = useCallback(async (force = false) => {
+    if (!supabase || !auth.profile || !homeCacheKey) return;
     const requestId = ++loadRequestIdRef.current;
+    if (force) setRefreshing(true);
     try {
-      const [nextNotices, nextNotifications, nextTasks, nextSummary, nextPartTimePayroll] = await Promise.all([
-        loadNotices(supabase),
-        loadNotifications(supabase),
-        loadV2Tasks(supabase, auth.store?.id),
-        loadTodoSummary(supabase, { isAdmin: false, isManager: auth.profile.role === 'manager', profileId: auth.profile.id, storeId: auth.store?.id, storeIds: auth.availableStores.map((store) => store.id) }),
-        auth.profile.employment_type === 'part_time' ? loadMyPayrollEstimate(supabase, auth.profile.id, todayInChina()) : Promise.resolve(null),
-      ]);
+      const snapshot = await fetchWithCache<StaffHomeSnapshot>(
+        homeCacheKey,
+        async () => {
+          const [nextNotices, nextNotifications, nextTasks, nextSummary, nextPartTimePayroll] = await Promise.all([
+            loadNotices(supabase!),
+            loadNotifications(supabase!),
+            loadV2Tasks(supabase!, auth.store?.id),
+            fetchWithCache(
+              todoKey,
+              () => loadTodoSummary(supabase!, {
+                isAdmin: false,
+                isManager: auth.profile!.role === 'manager',
+                profileId: auth.profile!.id,
+                storeId: auth.store?.id,
+                storeIds,
+              }),
+              { force, staleTimeMs: 20_000 },
+            ),
+            auth.profile!.employment_type === 'part_time' ? loadMyPayrollEstimate(supabase!, auth.profile!.id, todayInChina()) : Promise.resolve(null),
+          ]);
+          const now = Date.now();
+          return {
+            notices: nextNotices.filter((notice) => notice.status === 'published' && !notice.isRead && (!notice.expires_at || new Date(notice.expires_at).getTime() > now)),
+            notifications: nextNotifications,
+            partTimePayroll: nextPartTimePayroll,
+            summary: nextSummary,
+            tasks: nextTasks.filter((task) => ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status)).slice(0, 3),
+          };
+        },
+        { force, staleTimeMs: STAFF_HOME_STALE_MS },
+      );
       if (requestId !== loadRequestIdRef.current) return;
-      const now = Date.now();
-      setNotices(nextNotices.filter((notice) => notice.status === 'published' && !notice.isRead && (!notice.expires_at || new Date(notice.expires_at).getTime() > now)));
-      setNotifications(nextNotifications);
-      setTasks(nextTasks.filter((task) => ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status)).slice(0, 3));
-      setSummary(nextSummary);
-      setPartTimePayroll(nextPartTimePayroll);
+      setNotices(snapshot.notices);
+      setNotifications(snapshot.notifications);
+      setTasks(snapshot.tasks);
+      setSummary(snapshot.summary);
+      setPartTimePayroll(snapshot.partTimePayroll);
       setMessage(null);
+      setInitialLoading(false);
     } catch (error) {
       if (requestId !== loadRequestIdRef.current) return;
       setMessage(error instanceof Error ? error.message : '首页信息加载失败。');
+      setInitialLoading(false);
+    } finally {
+      if (requestId === loadRequestIdRef.current) setRefreshing(false);
     }
-  }, [auth.availableStores, auth.profile, auth.store?.id]);
+  }, [auth.profile, auth.store?.id, homeCacheKey, storeIds, todoKey]);
 
   useEffect(() => {
-    void load();
-    const refresh = () => { void load(); };
-    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') refresh(); };
-    window.addEventListener('focus', refresh);
-    window.addEventListener('pageshow', refresh);
-    window.addEventListener('storehub:notifications-changed', refresh);
+    void load(false);
+    const passiveRefresh = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < STAFF_HOME_FOCUS_COOLDOWN_MS) return;
+      lastFocusRefreshRef.current = now;
+      void load(false);
+    };
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') passiveRefresh(); };
+    const immediateRefresh = () => {
+      invalidateQueryCache('staff-home:');
+      void load(true);
+    };
+    window.addEventListener('focus', passiveRefresh);
+    window.addEventListener('pageshow', passiveRefresh);
+    window.addEventListener('storehub:notifications-changed', immediateRefresh);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('pageshow', refresh);
-      window.removeEventListener('storehub:notifications-changed', refresh);
+      window.removeEventListener('focus', passiveRefresh);
+      window.removeEventListener('pageshow', passiveRefresh);
+      window.removeEventListener('storehub:notifications-changed', immediateRefresh);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, [load]);
@@ -215,12 +280,14 @@ function StaffDashboard() {
                 </Link>
               );
             })}
-            {tasks.length === 0 ? <p className="rounded-xl bg-slate-50/70 py-4 text-center text-sm text-slate-500">当前没有待处理任务。</p> : null}
+            {tasks.length === 0 ? (
+              initialLoading ? <SkeletonCard className="border-0 shadow-none" lines={2} /> : <p className="rounded-xl bg-slate-50/70 py-4 text-center text-sm text-slate-500">当前没有待处理任务。</p>
+            ) : null}
           </div>
         </SectionCard>
 
         <SectionCard>
-          <SectionHeader action={<IconButton aria-label="刷新首页" onClick={() => void load()}><RefreshCw className="h-4 w-4" /></IconButton>} description={`未读 ${visibleUnreadNotificationCount} 条`} icon={Bell} title="通知中心" />
+          <SectionHeader action={<IconButton aria-label="刷新首页" disabled={refreshing} onClick={() => void load(true)}><RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-brand-600' : ''}`} /></IconButton>} description={`未读 ${visibleUnreadNotificationCount} 条`} icon={Bell} title="通知中心" />
           <div className="mt-2 divide-y divide-slate-100">
             {visibleNotifications.map((notification) => (
               <button className="ui-interactive block w-full rounded-xl px-2 py-3 text-left hover:bg-slate-50/90" key={notification.id} onClick={() => void openNotification(notification)} type="button">

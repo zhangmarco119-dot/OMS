@@ -57,4 +57,12 @@ describe('Android file export compatibility', () => {
     expect(h.fetch).toHaveBeenCalledOnce();
     expect(h.messages.some(value => value.action === 'error')).toBe(true);
   });
+  it('forwards gallery hint when anchor carries data-save-to-gallery', async () => {
+    const h = harness(new Blob(['png'], { type: 'image/png' }));
+    const anchor = new h.Anchor('blob:img', '报税卡片.png');
+    anchor.getAttribute = name => (name === 'data-save-to-gallery' ? 'true' : null);
+    anchor.click();
+    await vi.waitFor(() => expect(h.messages.at(-1)?.action).toBe('finish'));
+    expect(h.messages[0]).toEqual({ action: 'start', gallery: true, name: '报税卡片.png', mime: 'image/png', size: 3 });
+  });
 });

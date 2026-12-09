@@ -1,4 +1,4 @@
-import { Banknote, Building2, Download, Edit3, Plus, ReceiptText, RefreshCw, Save, Search, Trash2, Upload, Users, X } from 'lucide-react';
+import { Banknote, Building2, Download, Edit3, Plus, ReceiptText, RefreshCw, Save, Search, Share2, Trash2, Upload, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
@@ -11,10 +11,11 @@ import { FormField, SegmentedControl } from '../components/ui/FormField';
 import { ProgressiveImage } from '../components/ui/ProgressiveImage';
 import { SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
-import { downloadTaxCardImage } from '../features/tax-accounting/taxCardImage';
+import { renderTaxCardImageBlob } from '../features/tax-accounting/taxCardImage';
 import { TaxSalaryEditor } from '../features/tax-accounting/TaxSalaryEditor';
 import { payrollMonthEndDate } from '../features/payroll/monthSelection';
 import { todayInChina } from '../features/payroll/model';
+import { canShareImageFiles, isAndroidAppBridgeAvailable, saveBlobImage, shareBlobImage } from '../lib/saveImageToGallery';
 import { supabase } from '../lib/supabase';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import { userFacingError } from '../lib/userFacingError';
@@ -97,6 +98,12 @@ export function AdminTaxAccountingPage() {
   const [taxSearch, setTaxSearch] = useState('');
   const [selectedIdCardFile, setSelectedIdCardFile] = useState<File | null>(null);
   const [idCardPreview, setIdCardPreview] = useState<{ loading: boolean; src: string | null }>({ loading: false, src: null });
+  const [cardPreview, setCardPreview] = useState<{ blob: Blob; companyName: string; fileName: string; previewUrl: string } | null>(null);
+  const supportsShareFiles = useMemo(() => canShareImageFiles(), []);
+
+  useEffect(() => () => {
+    if (cardPreview?.previewUrl) URL.revokeObjectURL(cardPreview.previewUrl);
+  }, [cardPreview]);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -285,23 +292,58 @@ export function AdminTaxAccountingPage() {
     setMonth(nextMonth);
   };
 
+  const closeCardPreview = () => {
+    setCardPreview((current) => {
+      if (current?.previewUrl) URL.revokeObjectURL(current.previewUrl);
+      return null;
+    });
+  };
+
   const download = async (reportIndex: number) => {
     const report = data?.taxReports[reportIndex];
     if (!report) return;
     setBusy(`download:${report.store.id}`);
     try {
-      await downloadTaxCardImage(report, month);
-      setFeedback({ title: '个税申报卡片已下载', message: '图片已保存，可直接发送给会计。', tone: 'success' });
+      const { blob, fileName } = await renderTaxCardImageBlob(report, month);
+      const previewUrl = URL.createObjectURL(blob);
+      setCardPreview((current) => {
+        if (current?.previewUrl) URL.revokeObjectURL(current.previewUrl);
+        return { blob, companyName: report.companyName, fileName, previewUrl };
+      });
     } catch (error) {
-      setFeedback({ title: '无法下载', message: userFacingError(error), tone: 'warning' });
+      setFeedback({ title: '无法生成图片', message: userFacingError(error), tone: 'warning' });
     } finally {
       setBusy('');
     }
   };
 
+  const savePreviewToGallery = () => {
+    if (!cardPreview) return;
+    saveBlobImage(cardPreview.blob, cardPreview.fileName, { preferGallery: true });
+    setFeedback({
+      title: isAndroidAppBridgeAvailable() ? '正在保存到手机相册' : '报税卡片已开始保存',
+      message: isAndroidAppBridgeAvailable()
+        ? '图片将保存到手机相册（Pictures/StoreHub），也可以直接长按预览图保存。'
+        : '图片已开始下载；若在手机浏览器中未自动进入相册，可长按预览图或点击“系统分享/存相册”。',
+      tone: 'success',
+    });
+  };
+
+  const sharePreviewImage = async () => {
+    if (!cardPreview) return;
+    try {
+      const shared = await shareBlobImage(cardPreview.blob, cardPreview.fileName, `${cardPreview.companyName} ${month} 个税申报`);
+      if (shared) {
+        setFeedback({ title: '已调用系统分享', message: '可在系统面板中选择“存储图像 / 保存到相册”或直接发送给会计。', tone: 'success' });
+      }
+    } catch (error) {
+      setFeedback({ title: '无法调用系统分享', message: userFacingError(error), tone: 'warning' });
+    }
+  };
+
   return (
     <PageShell backTo="/app/workbench" contentGapClassName="gap-3" eyebrow="门店运营系统 · 管理员" title="税务与记账">
-      <SegmentedControl className="grid-cols-4" items={[
+      <SegmentedControl className="grid-cols-4 [&>button]:whitespace-nowrap [&>button]:px-1 [&>button]:text-xs sm:[&>button]:px-3 sm:[&>button]:text-sm" items={[
         { active: tab === 'reports', label: '报税信息', onClick: () => setTab('reports') },
         { active: tab === 'people', label: '人员登记', onClick: () => setTab('people') },
         { active: tab === 'taxes', label: '个税登记', onClick: () => setTab('taxes') },
@@ -452,6 +494,44 @@ export function AdminTaxAccountingPage() {
               {editor.salaryMode === 'system' ? <div className="mt-3 rounded-xl bg-brand-50 p-4"><p className="text-xs font-bold text-brand-700">所选月份实时工资</p><p className="mt-1 text-xl font-bold text-brand-900">{money(realTimeSalaryAmount(data, editor.profileId))}</p></div> : <FormField label={`${editor.salaryMonth.replace('-', '年')}月申报薪资`} required><input className="ui-input" inputMode="decimal" min="0" onChange={(event) => setEditor((current) => current ? { ...current, manualSalary: event.target.value } : current)} placeholder="请输入该月薪资" type="number" value={editor.manualSalary} /></FormField>}
             </SectionCard>
             <div className="grid grid-cols-2 gap-2"><button className="ui-button-secondary" onClick={() => setEditor(null)} type="button">取消</button><button className="ui-button-primary" disabled={busy === 'person'} onClick={() => void submitPerson()} type="button"><Save className="h-4 w-4" />{busy === 'person' ? '正在保存' : '保存资料'}</button></div>
+          </div>
+        </div>
+      ) : null}
+
+      {cardPreview ? (
+        <div aria-labelledby="tax-card-preview-title" aria-modal="true" className="ui-dialog-overlay" role="dialog">
+          <div className="ui-dialog-panel max-w-2xl p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-slate-900" id="tax-card-preview-title">保存报税卡片到相册</h2>
+                <p className="mt-0.5 truncate text-xs text-slate-500">{cardPreview.fileName}</p>
+              </div>
+              <button aria-label="关闭图片预览" className="ui-icon-button" onClick={closeCardPreview} type="button">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
+              <img
+                alt={cardPreview.fileName}
+                className="mx-auto max-h-[55dvh] w-full rounded-lg object-contain"
+                src={cardPreview.previewUrl}
+              />
+            </div>
+            <p className="mt-2.5 text-xs leading-5 text-slate-500">
+              可点击下方按钮保存到手机相册/下载图片，也可以在手机上直接<strong>长按上方图片</strong>保存到相册或转发给会计。
+            </p>
+            <div className={`mt-3 grid gap-2 ${supportsShareFiles ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <button className="ui-button-primary" onClick={savePreviewToGallery} type="button">
+                <Download className="h-4 w-4" />
+                保存到手机相册
+              </button>
+              {supportsShareFiles ? (
+                <button className="ui-button-secondary" onClick={() => void sharePreviewImage()} type="button">
+                  <Share2 className="h-4 w-4" />
+                  系统分享 / 存相册
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}

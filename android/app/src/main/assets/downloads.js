@@ -3,7 +3,7 @@
   window.__storehubAndroidDownloads = true;
   const send = value => window.StoreHubDownloads.postMessage(JSON.stringify(value));
   let busy = false;
-  const exportBlob = async (url, filename) => {
+  const exportBlob = async (url, filename, gallery) => {
     if (busy) { send({ action: 'error', message: '请先完成当前文件保存' }); return; }
     busy = true;
     try {
@@ -11,7 +11,9 @@
       const response = await fetch(url);
       const blob = await response.blob();
       if (blob.size > 50 * 1024 * 1024) throw new Error('文件超过 50MB，请使用网页版下载');
-      send({ action: 'start', name: filename || 'StoreHub导出文件', mime: blob.type || 'application/octet-stream', size: blob.size });
+      const startMessage = { action: 'start', name: filename || 'StoreHub导出文件', mime: blob.type || 'application/octet-stream', size: blob.size };
+      if (gallery) startMessage.gallery = true;
+      send(startMessage);
       for (let offset = 0; offset < blob.size; offset += 49152) {
         const bytes = new Uint8Array(await blob.slice(offset, offset + 49152).arrayBuffer());
         send({ action: 'chunk', data: btoa(String.fromCharCode(...bytes)) });
@@ -23,7 +25,8 @@
   };
   const intercept = link => {
     if (link.href.startsWith('blob:') && link.hasAttribute('download')) {
-      void exportBlob(link.href, link.download);
+      const gallery = typeof link.getAttribute === 'function' && link.getAttribute('data-save-to-gallery') === 'true';
+      void exportBlob(link.href, link.download, gallery);
       return true;
     }
     return false;

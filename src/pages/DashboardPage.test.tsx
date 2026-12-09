@@ -70,10 +70,12 @@ describe('DashboardPage administrator operation overview', () => {
       from: '2026-11-01',
       overallPayrollRatio: 0.215,
       stores: [
-        { averageHourlyCost: 26.5, hours: 300, name: '五道口店', payrollShare: 1, payrollToRevenueRatio: 0.215, revenue: 37383.63, salaryCost: 8037.48, storeId: 'store-1' },
+        { attendanceHours: 295, averageHourlyCost: 26.5, hours: 300, name: '五道口店', overtimeHours: 5, payrollShare: 1, payrollToRevenueRatio: 0.215, revenue: 37383.63, salaryCost: 8037.48, storeId: 'store-1' },
       ],
       to: '2026-11-26',
+      totalAttendanceHours: 295,
       totalHours: 300,
+      totalOvertimeHours: 5,
       totalRevenue: 37383.63,
       totalSalaryCost: 8037.48,
     });

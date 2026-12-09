@@ -4,8 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -208,6 +210,7 @@ public class MainActivity extends ComponentActivity {
                     exportStream = new FileOutputStream(exportFile);
                     exportName = message.optString("name", "StoreHub导出文件").replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
                     exportMime = message.optString("mime", "application/octet-stream");
+                    exportToGallery = message.optBoolean("gallery", false) || exportMime.startsWith("image/");
                     break;
                 case "chunk":
                     if (saving || exportStream == null) return;
@@ -223,8 +226,12 @@ public class MainActivity extends ComponentActivity {
                     exportStream.close(); exportStream = null;
                     if (exportSize != exportExpected) throw new IllegalArgumentException();
                     saving = true;
-                    Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(exportMime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, exportName);
-                    startActivityForResult(save, SAVE_FILE);
+                    if (exportToGallery && exportMime != null && exportMime.startsWith("image/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        saveExportImageToGallery();
+                    } else {
+                        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(exportMime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, exportName);
+                        startActivityForResult(save, SAVE_FILE);
+                    }
                     break;
                 case "error":
                     if (!saving) cleanupExport();
@@ -234,11 +241,68 @@ public class MainActivity extends ComponentActivity {
         } catch (Exception e) { cleanupExport(); toast("文件导出失败，请重试"); }
     }
     private String exportName, exportMime;
+    private boolean exportToGallery;
+    private void saveExportImageToGallery() {
+        File file = exportFile;
+        String fileName = exportName != null && !exportName.isEmpty() ? exportName : "StoreHub图片.png";
+        String mimeType = exportMime != null && exportMime.startsWith("image/") ? exportMime : "image/png";
+        if (file == null) { cleanupExport(); toast("保存失败，请重试"); return; }
+        new Thread(() -> {
+            boolean success = false;
+            Uri insertedUri = null;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + File.separator + "StoreHub");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                insertedUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (insertedUri != null) {
+                    try (FileInputStream input = new FileInputStream(file); OutputStream output = getContentResolver().openOutputStream(insertedUri)) {
+                        if (output != null) {
+                            byte[] buffer = new byte[8192]; int count;
+                            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                            success = true;
+                        }
+                    }
+                    if (success) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                        getContentResolver().update(insertedUri, done, null, null);
+                    } else {
+                        getContentResolver().delete(insertedUri, null, null);
+                    }
+                }
+            } catch (Exception ignored) {
+                if (insertedUri != null) {
+                    try { getContentResolver().delete(insertedUri, null, null); } catch (Exception ignoredDelete) { }
+                }
+            }
+            final boolean saved = success;
+            runOnUiThread(() -> {
+                if (saved) {
+                    cleanupExport();
+                    toast("图片已保存到手机相册（StoreHub）");
+                } else if (exportFile != null) {
+                    try {
+                        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mimeType).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, fileName);
+                        startActivityForResult(save, SAVE_FILE);
+                    } catch (Exception fallbackError) {
+                        cleanupExport();
+                        toast("保存失败，请重试");
+                    }
+                } else {
+                    cleanupExport();
+                    toast("保存失败，请重试");
+                }
+            });
+        }).start();
+    }
     private void cleanupExport() {
         try { if (exportStream != null) exportStream.close(); } catch (Exception ignored) { }
         exportStream = null;
         if (exportFile != null) exportFile.delete();
-        exportFile = null; saving = false;
+        exportFile = null; saving = false; exportToGallery = false;
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);

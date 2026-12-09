@@ -3,11 +3,23 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuth } from '../features/auth/AuthContext';
+import { renderTaxCardImageBlob } from '../features/tax-accounting/taxCardImage';
+import { canShareImageFiles, saveBlobImage } from '../lib/saveImageToGallery';
 import { savePayrollIndividualTaxes } from '../services/payroll.service';
 import { loadTaxAccountingData, saveTaxMonthlySalary, saveTaxPerson } from '../services/tax-accounting.service';
 import { AdminTaxAccountingPage } from './AdminTaxAccountingPage';
 
 vi.mock('../features/auth/AuthContext', () => ({ useAuth: vi.fn() }));
+vi.mock('../features/tax-accounting/taxCardImage', () => ({
+  downloadTaxCardImage: vi.fn(),
+  renderTaxCardImageBlob: vi.fn(),
+}));
+vi.mock('../lib/saveImageToGallery', () => ({
+  canShareImageFiles: vi.fn(() => false),
+  isAndroidAppBridgeAvailable: vi.fn(() => false),
+  saveBlobImage: vi.fn(),
+  shareBlobImage: vi.fn(),
+}));
 vi.mock('../lib/supabase', () => ({ supabase: {} }));
 vi.mock('../services/payroll.service', () => ({ savePayrollIndividualTaxes: vi.fn() }));
 vi.mock('../services/tax-accounting.service', () => ({
@@ -104,5 +116,25 @@ describe('AdminTaxAccountingPage individual tax register', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存资料' }));
 
     await waitFor(() => expect(saveTaxMonthlySalary).toHaveBeenCalledWith(expect.anything(), 'admin-1', 'person-1', '2026-08', 4800));
+  });
+
+  it('opens a gallery preview modal when downloading a tax card and saves with preferGallery enabled', async () => {
+    const fakeBlob = new Blob(['png-bytes'], { type: 'image/png' });
+    const createObjectURL = vi.fn(() => 'blob:tax-card-preview');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+    vi.mocked(canShareImageFiles).mockReturnValue(false);
+    vi.mocked(renderTaxCardImageBlob).mockResolvedValue({ blob: fakeBlob, fileName: '公司_2026-08_报税信息.png' });
+    vi.mocked(loadTaxAccountingData).mockResolvedValue(report('system', 5000) as never);
+
+    render(<MemoryRouter initialEntries={['/app/admin/tax-accounting?tab=reports&month=2026-08']}><AdminTaxAccountingPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '下载图片' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '保存报税卡片到相册' });
+    expect(within(dialog).getByRole('img', { name: '公司_2026-08_报税信息.png' })).toHaveAttribute('src', 'blob:tax-card-preview');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存到手机相册' }));
+    expect(saveBlobImage).toHaveBeenCalledWith(fakeBlob, '公司_2026-08_报税信息.png', { preferGallery: true });
   });
 });

@@ -120,5 +120,29 @@ describe('payroll statistics', () => {
     expect(result.employees[0].periods[0].source).toBe('payslip');
     expect(result.totalSalaryCost).toBe(1348.45);
     expect(result.stores[0].salaryCost).toBe(1348.45);
+    expect(result.totalAttendanceHours).toBe(8);
+    expect(result.totalOvertimeHours).toBe(2);
+    expect(result.totalHours).toBe(10);
+    // All profiles in the full month already have formal payslips, so no estimate RPC is needed.
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('admin_payroll_statistics_inputs', { p_from: '2026-07-01', p_to: '2026-07-31' });
+  });
+
+  it('falls back to attendanceDays * 8 when an older payload omits attendanceHours', async () => {
+    const rpc = vi.fn(async (name: string) => {
+      if (name === 'admin_payroll_statistics_inputs') return { data: {
+        profiles: [{ displayName: '老接口员工', employmentType: 'full_time', id: 'profile-1', primaryStoreId: 'store-1' }],
+        stores: [{ id: 'store-1', name: '一店' }],
+        work: [{ attendanceDays: 20, overtimeCost: 100, overtimeHours: 4, payrollMonth: '2026-07-01', profileId: 'profile-1', storeId: 'store-1' }],
+        revenues: [],
+        payslips: [{ estimate: estimate(4000), id: 'slip-1', payrollMonth: '2026-07-01', profileId: 'profile-1', status: 'confirmed' }],
+      }, error: null };
+      throw new Error(`unexpected rpc ${name}`);
+    });
+    const result = await loadPayrollStatistics({ rpc } as never, '2026-07-01', '2026-07-31');
+    expect(result.totalAttendanceHours).toBe(160);
+    expect(result.totalOvertimeHours).toBe(4);
+    expect(result.totalHours).toBe(164);
+    expect(result.employees[0]).toMatchObject({ attendanceHours: 160, hours: 164, overtimeHours: 4 });
   });
 });

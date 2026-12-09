@@ -6,20 +6,23 @@ import { downloadPayrollStatisticsImage, payrollStatisticsImageFileName } from '
 const statistics: PayrollStatistics = {
   averageHourlyCost: 33.26,
   employees: [{
+    attendanceHours: 206.28,
     averageHourlyCost: 43.21,
     breakdown: {
       customItems: 75, baseSalary: 8000, commission: 600, extraAttendanceBonus: 100, extraReward: 50, fines: 20,
       fullAttendanceBonus: 100, grossIncome: 9250, holidaySubsidy: 250, housingAllowance: 100, individualIncomeTax: 80,
       netPayable: 9150, overtime: 50, partTimeWage: 0, performance: 0, serviceAward: 0,
     },
-    displayName: '员工甲', employmentType: 'full_time', hours: 208.28, periods: [], profileId: 'profile-1', salaryCost: 8920,
+    displayName: '员工甲', employmentType: 'full_time', hours: 208.28, overtimeHours: 2, periods: [], profileId: 'profile-1', salaryCost: 8920,
   }],
   from: '2026-07-01',
   overallPayrollRatio: 0.1843,
   stores: [{
+    attendanceHours: 500,
     averageHourlyCost: 31.38,
     hours: 504,
     name: '宝珠奶酪（五道口店）',
+    overtimeHours: 4,
     payrollShare: 0.5155,
     payrollToRevenueRatio: 0.1222,
     revenue: 129413,
@@ -27,7 +30,9 @@ const statistics: PayrollStatistics = {
     storeId: 'store-wudaokou',
   }],
   to: '2026-07-31',
+  totalAttendanceHours: 918.5,
   totalHours: 922.5,
+  totalOvertimeHours: 4,
   totalRevenue: 166437.93,
   totalSalaryCost: 30680.1,
 };

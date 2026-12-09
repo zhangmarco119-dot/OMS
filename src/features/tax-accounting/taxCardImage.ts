@@ -1,3 +1,4 @@
+import { saveBlobImage } from '../../lib/saveImageToGallery';
 import type { TaxStoreReport } from '../../services/tax-accounting.service';
 
 const safeFilePart = (value: string) => value.replace(/[\\/:*?"<>|]/g, '-').trim();
@@ -9,7 +10,7 @@ const money = (value: number) => value.toLocaleString('zh-CN', {
   maximumFractionDigits: 2,
 });
 
-export async function downloadTaxCardImage(report: TaxStoreReport, month: string) {
+export async function renderTaxCardImageBlob(report: TaxStoreReport, month: string): Promise<{ blob: Blob; fileName: string }> {
   if (report.rows.some((row) => row.amount == null)) {
     throw new Error('请先补全卡片中所有人员的本月薪资。');
   }
@@ -91,9 +92,10 @@ export async function downloadTaxCardImage(report: TaxStoreReport, month: string
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png', 0.96));
   if (!blob) throw new Error('报税卡片生成失败。');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = taxCardFileName(report.companyName, month);
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return { blob, fileName: taxCardFileName(report.companyName, month) };
+}
+
+export async function downloadTaxCardImage(report: TaxStoreReport, month: string) {
+  const { blob, fileName } = await renderTaxCardImageBlob(report, month);
+  saveBlobImage(blob, fileName, { preferGallery: true });
 }

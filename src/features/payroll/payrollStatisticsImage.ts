@@ -1,10 +1,10 @@
 import { formatMoney } from './model';
 import { currentRelease } from '../../config/release';
+import { saveBlobImage } from '../../lib/saveImageToGallery';
 import type { PayrollStatistics } from '../../services/payroll-statistics.service';
 
 const percent = (value: number | null) => value == null ? '—' : `${(value * 100).toFixed(2)}%`;
 const numericMoney = (value: number) => formatMoney(value).replace('¥', '¥ ');
-const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
 function chinaTimeParts(value: Date) {
   return Object.fromEntries(new Intl.DateTimeFormat('zh-CN', {
@@ -112,13 +112,5 @@ export async function downloadPayrollStatisticsImage(statistics: PayrollStatisti
   text(context, `工时口径：排班时长扣除 1 小时用餐时间，另加已审批兼职/自主延时工作时长 · ${currentRelease.version} · 生成于 ${generatedAtLabel(generatedAt)}`, 70, height - 48, { color: '#64748b', font: '20px "Microsoft YaHei", sans-serif' });
 
   const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error('统计图表生成失败。')), 'image/png'));
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = payrollStatisticsImageFileName(statistics, generatedAt);
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+  saveBlobImage(blob, payrollStatisticsImageFileName(statistics, generatedAt), { preferGallery: true });
 }

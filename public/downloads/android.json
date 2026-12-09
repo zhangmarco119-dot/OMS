@@ -1,12 +1,12 @@
 {
-    "version":  "3.0.39",
+    "version":  "3.0.83",
     "packages":  {
                      "development":  {
-                                         "sha256":  "4f1a27f20df3c78f9767f38cfb0defca306ecafb17f0f7d122a55aba6698a46e",
+                                         "sha256":  "00fedb712604728a70862c752471e1694d3ad331fcf861758dd55dd26c060f50",
                                          "path":  "/downloads/storehub-development.apk"
                                      },
                      "production":  {
-                                        "sha256":  "f6337642c7a7ceb9d4acb2bfbd96abaf46ed7bb705e07b9b7102e7a675b76766",
+                                        "sha256":  "3666157fb480f29626e1e20d102d6076dacca51790d4d6cb06347d16cbf140e4",
                                         "path":  "/downloads/storehub-production.apk"
                                     }
                  }

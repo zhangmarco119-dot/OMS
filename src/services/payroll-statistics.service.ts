@@ -7,10 +7,12 @@ import { loadAdminPayrollEstimates, parsePayrollEstimate } from './payroll.servi
 type Client = SupabaseClient<Database>;
 
 export interface PayrollStatisticsPeriod {
+  attendanceHours: number;
   breakdown: PayrollStatisticsBreakdown;
   estimate: PayrollEstimate;
   from: string;
   hours: number;
+  overtimeHours: number;
   payrollMonth: string;
   payslipId: string | null;
   payslipStatus: 'draft' | 'issued' | 'confirmed' | null;
@@ -20,11 +22,13 @@ export interface PayrollStatisticsPeriod {
 }
 
 export interface PayrollStatisticsEmployee {
+  attendanceHours: number;
   averageHourlyCost: number | null;
   breakdown: PayrollStatisticsBreakdown;
   displayName: string;
   employmentType: 'full_time' | 'part_time';
   hours: number;
+  overtimeHours: number;
   periods: PayrollStatisticsPeriod[];
   profileId: string;
   salaryCost: number;
@@ -50,9 +54,11 @@ export interface PayrollStatisticsBreakdown {
 }
 
 export interface PayrollStatisticsStore {
+  attendanceHours: number;
   averageHourlyCost: number | null;
   hours: number;
   name: string;
+  overtimeHours: number;
   payrollShare: number | null;
   payrollToRevenueRatio: number | null;
   revenue: number;
@@ -67,7 +73,9 @@ export interface PayrollStatistics {
   overallPayrollRatio: number | null;
   stores: PayrollStatisticsStore[];
   to: string;
+  totalAttendanceHours: number;
   totalHours: number;
+  totalOvertimeHours: number;
   totalRevenue: number;
   totalSalaryCost: number;
 }
@@ -187,7 +195,18 @@ function parseInputs(value: Json) {
   const stores = arrayAt(root.stores).map((entry): StoreInput => { const row = objectAt(entry); return { id: textAt(row.id), name: textAt(row.name) }; });
   const work = arrayAt(root.work).map((entry): WorkInput => {
     const row = objectAt(entry);
-    return { attendanceHours: numberAt(row.attendanceHours), overtimeCost: numberAt(row.overtimeCost), overtimeHours: numberAt(row.overtimeHours), payrollMonth: textAt(row.payrollMonth), profileId: textAt(row.profileId), storeId: textAt(row.storeId) };
+    // Support attendanceHours directly; gracefully fall back to attendanceDays * 8 if an older payload omits it.
+    const attendanceHours = row.attendanceHours !== undefined
+      ? numberAt(row.attendanceHours)
+      : numberAt(row.attendanceDays) * 8;
+    return {
+      attendanceHours,
+      overtimeCost: numberAt(row.overtimeCost),
+      overtimeHours: numberAt(row.overtimeHours),
+      payrollMonth: textAt(row.payrollMonth),
+      profileId: textAt(row.profileId),
+      storeId: textAt(row.storeId),
+    };
   });
   const revenues = new Map(arrayAt(root.revenues).map((entry) => { const row = objectAt(entry); return [textAt(row.storeId), numberAt(row.amount)] as const; }));
   const payslips = arrayAt(root.payslips).flatMap((entry): PayslipInput[] => {
@@ -204,21 +223,32 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
   if (error) throw new Error(error.message || '暂时无法加载薪资综合统计。');
   const input = parseInputs(data ?? {});
   const segments = monthSegments(from, to);
+  const payslipByKey = new Map(input.payslips.map((item) => [`${item.profileId}:${item.payrollMonth}`, item]));
+
+  // Skip heavy realtime estimate RPCs for full-month segments already 100% covered by formal payslips.
   const estimatePairs = await Promise.all(segments.map(async (segment) => {
-    const end = await loadAdminPayrollEstimates(client, { asOf: segment.to });
-    const start = segment.from === segment.month
-      ? null
-      : await loadAdminPayrollEstimates(client, { asOf: addDays(segment.from, -1) });
+    const fullMonth = segment.from === segment.month && segment.to === segment.monthEnd;
+    const allCoveredByPayslips = fullMonth
+      && input.profiles.length > 0
+      && input.profiles.every((profile) => payslipByKey.has(`${profile.id}:${segment.month}`));
+    if (allCoveredByPayslips) {
+      return { end: null, segment, start: null };
+    }
+    const [end, start] = await Promise.all([
+      loadAdminPayrollEstimates(client, { asOf: segment.to }),
+      segment.from === segment.month
+        ? Promise.resolve(null)
+        : loadAdminPayrollEstimates(client, { asOf: addDays(segment.from, -1) }),
+    ]);
     return { end, segment, start };
   }));
 
   const employeeMap = new Map<string, PayrollStatisticsEmployee>();
-  const storeCosts = new Map(input.stores.map((store) => [store.id, { cost: 0, hours: 0 }]));
-  const payslipByKey = new Map(input.payslips.map((item) => [`${item.profileId}:${item.payrollMonth}`, item]));
+  const storeCosts = new Map(input.stores.map((store) => [store.id, { attendanceHours: 0, cost: 0, hours: 0, overtimeHours: 0 }]));
 
   for (const { end, segment, start } of estimatePairs) {
-    const endByProfile = new Map(end.items.map((item) => [item.profileId, item]));
-    const startByProfile = new Map(start?.items.map((item) => [item.profileId, item]) ?? []);
+    const endByProfile = new Map((end?.items ?? []).map((item) => [item.profileId, item]));
+    const startByProfile = new Map((start?.items ?? []).map((item) => [item.profileId, item]));
     for (const profile of input.profiles) {
       const fullMonth = segment.from === segment.month && segment.to === segment.monthEnd;
       const formal = fullMonth ? payslipByKey.get(`${profile.id}:${segment.month}`) : undefined;
@@ -230,16 +260,18 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
         : subtractBreakdown(breakdownFromEstimate(endEstimate), startEstimate ? breakdownFromEstimate(startEstimate) : undefined);
       const salaryCost = money(Math.max(breakdown.grossIncome - breakdown.fines, 0));
       const monthWork = input.work.filter((row) => row.payrollMonth === segment.month && row.profileId === profile.id);
-      const attendanceHours = monthWork.reduce((sum, row) => sum + row.attendanceHours, 0);
-      const overtimeHours = monthWork.reduce((sum, row) => sum + row.overtimeHours, 0);
+      const attendanceHours = hours(monthWork.reduce((sum, row) => sum + row.attendanceHours, 0));
+      const overtimeHours = hours(monthWork.reduce((sum, row) => sum + row.overtimeHours, 0));
       const periodHours = hours(attendanceHours + overtimeHours);
       if (salaryCost <= 0 && periodHours <= 0) continue;
 
       const period: PayrollStatisticsPeriod = {
+        attendanceHours,
         breakdown,
         estimate: endEstimate,
         from: segment.from,
         hours: periodHours,
+        overtimeHours,
         payrollMonth: segment.month,
         payslipId: formal?.id ?? null,
         payslipStatus: formal?.status ?? null,
@@ -248,15 +280,19 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
         to: segment.to,
       };
       const current = employeeMap.get(profile.id) ?? {
+        attendanceHours: 0,
         averageHourlyCost: null,
         breakdown: emptyBreakdown(),
         displayName: profile.displayName,
         employmentType: profile.employmentType,
         hours: 0,
+        overtimeHours: 0,
         periods: [],
         profileId: profile.id,
         salaryCost: 0,
       };
+      current.attendanceHours = hours(current.attendanceHours + attendanceHours);
+      current.overtimeHours = hours(current.overtimeHours + overtimeHours);
       current.hours = hours(current.hours + periodHours);
       current.salaryCost = money(current.salaryCost + salaryCost);
       current.breakdown = addBreakdown(current.breakdown, breakdown);
@@ -273,9 +309,14 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
       const baseParts = splitCents(baseCost, attendanceWeights, profile.primaryStoreId);
       const overtimeParts = splitCents(overtimeCost, overtimeWeights, profile.primaryStoreId);
       for (const storeId of new Set([...baseParts.keys(), ...overtimeParts.keys(), ...monthWork.map((row) => row.storeId)])) {
-        const store = storeCosts.get(storeId) ?? { cost: 0, hours: 0 };
+        const store = storeCosts.get(storeId) ?? { attendanceHours: 0, cost: 0, hours: 0, overtimeHours: 0 };
+        const storeWork = monthWork.filter((row) => row.storeId === storeId);
+        const storeAtt = storeWork.reduce((sum, row) => sum + row.attendanceHours, 0);
+        const storeOt = storeWork.reduce((sum, row) => sum + row.overtimeHours, 0);
         store.cost = money(store.cost + (baseParts.get(storeId) ?? 0) + (overtimeParts.get(storeId) ?? 0));
-        store.hours = hours(store.hours + monthWork.filter((row) => row.storeId === storeId).reduce((sum, row) => sum + row.attendanceHours + row.overtimeHours, 0));
+        store.attendanceHours = hours(store.attendanceHours + storeAtt);
+        store.overtimeHours = hours(store.overtimeHours + storeOt);
+        store.hours = hours(store.hours + storeAtt + storeOt);
         storeCosts.set(storeId, store);
       }
     }
@@ -287,14 +328,18 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
     periods: employee.periods.sort((left, right) => left.payrollMonth.localeCompare(right.payrollMonth)),
   })).sort((left, right) => right.salaryCost - left.salaryCost || left.displayName.localeCompare(right.displayName, 'zh-CN'));
   const totalSalaryCost = money(employees.reduce((sum, employee) => sum + employee.salaryCost, 0));
-  const totalHours = hours(employees.reduce((sum, employee) => sum + employee.hours, 0));
+  const totalAttendanceHours = hours(employees.reduce((sum, employee) => sum + employee.attendanceHours, 0));
+  const totalOvertimeHours = hours(employees.reduce((sum, employee) => sum + employee.overtimeHours, 0));
+  const totalHours = hours(totalAttendanceHours + totalOvertimeHours);
   const stores = input.stores.map((store): PayrollStatisticsStore => {
-    const values = storeCosts.get(store.id) ?? { cost: 0, hours: 0 };
+    const values = storeCosts.get(store.id) ?? { attendanceHours: 0, cost: 0, hours: 0, overtimeHours: 0 };
     const revenue = money(input.revenues.get(store.id) ?? 0);
     return {
+      attendanceHours: values.attendanceHours,
       averageHourlyCost: values.hours > 0 ? money(values.cost / values.hours) : null,
       hours: values.hours,
       name: store.name,
+      overtimeHours: values.overtimeHours,
       payrollShare: totalSalaryCost > 0 ? values.cost / totalSalaryCost : null,
       payrollToRevenueRatio: revenue > 0 ? values.cost / revenue : null,
       revenue,
@@ -310,7 +355,9 @@ export async function loadPayrollStatistics(client: Client, from: string, to: st
     overallPayrollRatio: totalRevenue > 0 ? totalSalaryCost / totalRevenue : null,
     stores,
     to,
+    totalAttendanceHours,
     totalHours,
+    totalOvertimeHours,
     totalRevenue,
     totalSalaryCost,
   };

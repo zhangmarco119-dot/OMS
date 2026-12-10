@@ -16,16 +16,38 @@ const mocks = vi.hoisted(() => ({
   loadTasks: vi.fn(),
   loadTimeline: vi.fn(),
   loadTemplates: vi.fn(),
+  publishTaskTemplate: vi.fn(),
+  publishV2Tasks: vi.fn(),
+  saveTaskTemplate: vi.fn(),
+  uploadTaskTemplateReferenceImage: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({ supabase: {} }));
 vi.mock('../features/auth/AuthContext', () => ({
   useAuth: () => ({ availableStores: [{ id: 'store-1', name: '测试门店' }, { id: 'store-2', name: '第二门店' }] }),
 }));
-vi.mock('../services/task-templates.service', () => ({ loadPublishableTaskTemplates: mocks.loadTemplates, loadTaskCategories: mocks.loadCategories, loadTaskTemplateDraft: mocks.loadTemplateDraft, loadTaskTemplateDraftImageUrls: mocks.loadTemplateDraftImages, loadTaskTemplates: mocks.loadTemplates }));
+vi.mock('../services/task-templates.service', () => ({
+  loadPublishableTaskTemplates: mocks.loadTemplates,
+  loadTaskCategories: mocks.loadCategories,
+  loadTaskTemplateDraft: mocks.loadTemplateDraft,
+  loadTaskTemplateDraftImageUrls: mocks.loadTemplateDraftImages,
+  loadTaskTemplates: mocks.loadTemplates,
+  publishTaskTemplate: mocks.publishTaskTemplate,
+  saveTaskTemplate: mocks.saveTaskTemplate,
+  uploadTaskTemplateReferenceImage: mocks.uploadTaskTemplateReferenceImage,
+}));
 vi.mock('../services/v2-tasks.service', async (importOriginal) => {
   const original = await importOriginal<typeof import('../services/v2-tasks.service')>();
-  return { ...original, loadV2TaskRecipients: mocks.loadRecipients, loadV2TaskRelatedContentOptions: mocks.loadRelatedContent, loadV2TaskScheduleContent: mocks.loadScheduleContent, loadV2TaskSchedules: mocks.loadSchedules, loadV2TaskTimeline: mocks.loadTimeline, loadV2Tasks: mocks.loadTasks };
+  return {
+    ...original,
+    loadV2TaskRecipients: mocks.loadRecipients,
+    loadV2TaskRelatedContentOptions: mocks.loadRelatedContent,
+    loadV2TaskScheduleContent: mocks.loadScheduleContent,
+    loadV2TaskSchedules: mocks.loadSchedules,
+    loadV2TaskTimeline: mocks.loadTimeline,
+    loadV2Tasks: mocks.loadTasks,
+    publishV2Tasks: mocks.publishV2Tasks,
+  };
 });
 
 describe('AdminV2TasksPage navigation', () => {
@@ -551,5 +573,143 @@ describe('AdminV2TasksPage navigation', () => {
     render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
     expect(await screen.findByRole('tab', { name: '已完成任务 1' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByLabelText('门店')).toHaveValue('store-1');
+  });
+
+  it('opens a schedule preview modal when clicking anywhere on a recurring schedule card', async () => {
+    mocks.loadSchedules.mockResolvedValue([{
+      acceptance_interval_days: 0,
+      acceptance_month_day: null,
+      acceptance_time: '20:00:00',
+      acceptance_type: 'daily',
+      acceptance_weekday: null,
+      assigned_profile_id: null,
+      completion_mode: 'shared',
+      content_name: '每周设备保养',
+      due_time: '20:00:00',
+      id: 'schedule-preview-1',
+      interval_days: 7,
+      inventory_category_codes: [],
+      is_active: true,
+      manager_review_enabled: true,
+      month_day: null,
+      next_due_at: '2026-09-06T01:00:00.000Z',
+      publish_time: '09:00:00',
+      recipient_group_id: 'group-1',
+      related_content_title: null,
+      related_notice_id: null,
+      related_sop_id: null,
+      requires_inventory: false,
+      schedule_type: 'interval_days',
+      store_id: 'store-1',
+      target_audiences: ['staff', 'manager'],
+      template_id: 'template-1',
+      weekdays: [],
+    }]);
+    mocks.loadScheduleContent.mockResolvedValue({
+      name: '每周设备保养',
+      snapshot: {
+        groups: [{
+          description: '逐项排查制冷系统',
+          id: 'g-1',
+          items: [{
+            field_type: 'confirmation',
+            guidance: '清理冷凝器滤网灰尘',
+            id: 'i-1',
+            image_requirement: 'single',
+            is_required: true,
+            label: '清洁冷凝器滤网',
+          }],
+          title: '制冷保养',
+        }],
+        template: { category: 'weekly_clean', description: '每周固定设备保养检查' },
+      },
+    });
+
+    render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByText('每周设备保养'));
+
+    const dialog = await screen.findByRole('dialog', { name: '周期任务详情' });
+    expect(dialog).toHaveTextContent('每周固定设备保养检查');
+    expect(dialog).toHaveTextContent('清洁冷凝器滤网');
+    expect(dialog).toHaveTextContent('清理冷凝器滤网灰尘');
+    expect(dialog).toHaveTextContent('至少上传 1 张图');
+    expect(screen.getByRole('button', { name: '复制此任务' })).toBeInTheDocument();
+  });
+
+  it('publishes a modified duplicated task from the publish page without altering the original', async () => {
+    mocks.saveTaskTemplate.mockResolvedValue({ id: 'new-template-1', status: 'draft' });
+    mocks.publishTaskTemplate.mockResolvedValue({ status: 'published' });
+    mocks.publishV2Tasks.mockResolvedValue([]);
+    window.sessionStorage.setItem('storehub:v2-task-duplicate-draft', JSON.stringify({
+      completionMode: 'shared',
+      content: {
+        allowOverdue: false,
+        category: 'inspection',
+        description: '开业前核对',
+        groups: [{
+          description: '',
+          id: '00000000-0000-4000-8000-000000000101',
+          items: [{
+            fieldType: 'confirmation',
+            guidance: '确认已通电',
+            id: '00000000-0000-4000-8000-000000000102',
+            imageRequirement: 'none',
+            isRequired: true,
+            label: '开启展示柜',
+            minimumImageCount: 2,
+            optionsText: '',
+            raw: {},
+            referenceImagePaths: [],
+            referenceImageUrls: [],
+          }],
+          raw: {},
+          title: '开业准备',
+        }],
+        name: '开业检查（副本）',
+        requiresReview: true,
+        root: {},
+      },
+      creationMode: 'single',
+      inventoryCategoryCodes: [],
+      inventoryLinkEnabled: false,
+      managerReviewEnabled: true,
+      profileIds: [],
+      relatedContentId: '',
+      relatedContentType: 'none',
+      sourceName: '开业检查',
+      sourceTemplateId: 'template-old',
+      sourceType: 'task',
+      storeIds: ['store-1'],
+      targetAudiences: ['staff', 'manager'],
+    }));
+
+    render(<MemoryRouter initialEntries={['/app/admin/tasks/publish?duplicate=1']}><AdminV2TaskPublishPage /></MemoryRouter>);
+
+    expect(await screen.findByRole('heading', { name: '复制任务并发布' })).toBeInTheDocument();
+    const nameInput = screen.getByLabelText('新任务名称');
+    expect(nameInput).toHaveValue('开业检查（副本）');
+    fireEvent.change(nameInput, { target: { value: '晚班收尾检查' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
+
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.saveTaskTemplate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      id: null,
+      name: '晚班收尾检查',
+      storeIds: ['store-1'],
+    }));
+    expect(mocks.publishTaskTemplate).toHaveBeenCalledWith(expect.anything(), 'new-template-1');
+    expect(mocks.publishV2Tasks).toHaveBeenCalledWith(
+      expect.anything(),
+      'new-template-1',
+      ['store-1'],
+      expect.any(String),
+      expect.any(String),
+      [],
+      ['staff', 'manager'],
+      true,
+      null,
+      { categoryCodes: expect.any(Array), enabled: false },
+    );
   });
 });

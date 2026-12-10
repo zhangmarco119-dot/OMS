@@ -1,3 +1,4 @@
+import type { ImageRequirement, TaskTemplateFieldType } from '../task-templates/templateForm';
 import type { V2TaskRow } from '../../services/v2-tasks.service';
 
 type TaskStatus = V2TaskRow['status'];
@@ -42,3 +43,18 @@ export const formatV2TaskDueAt = (dueAt: string) => new Date(dueAt).toLocaleStri
   hour12: false,
   timeStyle: 'short',
 });
+
+export const formatImageRequirementLabel = (
+  fieldType: TaskTemplateFieldType,
+  imageRequirement: ImageRequirement,
+  minimumImageCount: number,
+) => {
+  if (imageRequirement === 'multiple' || fieldType === 'multi_image') {
+    const minCount = Math.max(2, Math.min(20, minimumImageCount || 2));
+    return `至少上传 ${minCount} 张图`;
+  }
+  if (imageRequirement === 'single' || fieldType === 'image') {
+    return '至少上传 1 张图';
+  }
+  return null;
+};

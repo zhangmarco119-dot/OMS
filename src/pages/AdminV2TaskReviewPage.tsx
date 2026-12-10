@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
-import { ClipboardCheck } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import {
+  BookOpenCheck,
+  CalendarClock,
+  Camera,
+  CheckSquare,
+  ClipboardCheck,
+  ClipboardList,
+  Copy,
+  FileText,
+  Layers,
+  ListChecks,
+  Megaphone,
+  ShieldCheck,
+  Store,
+  Users,
+} from 'lucide-react';
 
 import { PageShell } from '../components/layout/PageShell';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
@@ -8,9 +23,12 @@ import { ConfirmDialog, MobileActionBar } from '../components/ui/Actions';
 import { FeedbackBanner, LoadingState } from '../components/ui/Feedback';
 import { TaskImagePreview } from '../features/v2-tasks/TaskImagePreview';
 import { TaskReferenceImagePreview } from '../features/v2-tasks/TaskReferenceImagePreview';
-import { v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
+import { taskContentFromSnapshot } from '../features/v2-tasks/taskContent';
+import { cloneTaskContentForCopy, saveTaskDuplicateDraft } from '../features/v2-tasks/taskDuplicateDraft';
+import { formatImageRequirementLabel, isV2TaskOverdue, v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
 import { useAuth } from '../features/auth/AuthContext';
-import { productCategoryLabel } from '../features/products/productCategories';
+import { productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
+import { fieldTypeLabel, type ImageRequirement, type TaskTemplateFieldType } from '../features/task-templates/templateForm';
 import { asProductSnapshot } from '../features/tasks/taskCalculations';
 import { supabase } from '../lib/supabase';
 import {
@@ -25,6 +43,7 @@ import {
   reviewV2TaskItems,
   reviewV2TaskItemsWithInventory,
   withdrawV2Task,
+  type TaskAudience,
   type V2TaskDetail,
   type V2TaskItemDecision,
   type LinkedInventorySubmission,
@@ -32,12 +51,53 @@ import {
 
 type ReviewDecision = V2TaskItemDecision['decision'];
 
+const audienceLabels: Record<TaskAudience, string> = {
+  manager: '店长',
+  part_time: '兼职',
+  staff: '员工',
+};
+
+const formatDateTime = (iso: string | null | undefined) => {
+  if (!iso) return '未设置';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '未设置' : date.toLocaleString('zh-CN');
+};
+
+const extractGroupDescriptions = (snapshot: unknown): Record<number, string> => {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return {};
+  const groups = (snapshot as { groups?: unknown }).groups;
+  if (!Array.isArray(groups)) return {};
+  const ordered = groups
+    .map((value, index) => ({ index, value: value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null }))
+    .filter((entry): entry is { index: number; value: Record<string, unknown> } => entry.value !== null)
+    .sort((left, right) => Number(left.value.sort_order ?? left.index) - Number(right.value.sort_order ?? right.index));
+  const map: Record<number, string> = {};
+  ordered.forEach((entry, idx) => {
+    if (typeof entry.value.description === 'string' && entry.value.description.trim()) {
+      map[idx + 1] = entry.value.description.trim();
+    }
+  });
+  return map;
+};
+
+const extractItemOptions = (options: unknown): string[] => Array.isArray(options)
+  ? options.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+  : [];
+
+const extractItemReferencePaths = (item: ReturnType<typeof asTaskItemSnapshot>): string[] => {
+  const plural = Array.isArray(item.reference_image_paths) ? item.reference_image_paths.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+  const legacy = typeof item.reference_image_path === 'string' && item.reference_image_path ? [item.reference_image_path] : [];
+  return [...new Set([...plural, ...legacy])];
+};
+
 export function AdminV2TaskReviewPage() {
   const auth = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const { taskId = '' } = useParams();
   const [detail, setDetail] = useState<V2TaskDetail | null>(null);
   const [linkedInventory, setLinkedInventory] = useState<LinkedInventorySubmission | null>(null);
+  const [assigneeName, setAssigneeName] = useState<string | null>(null);
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [imageUrlsLoading, setImageUrlsLoading] = useState(false);
   const [referenceImageUrls, setReferenceImageUrls] = useState<Record<string, string[]>>({});
@@ -67,8 +127,17 @@ export function AdminV2TaskReviewPage() {
       setDetail(next);
       setReviewAllowed(allowed);
       setLinkedInventory(linkedInventoryTask);
+      setAssigneeName(null);
+      if (next.task.assigned_profile_id && typeof supabase.from === 'function') {
+        void Promise.resolve(
+          supabase.from('profiles').select('display_name').eq('id', next.task.assigned_profile_id).maybeSingle(),
+        ).then(({ data }) => {
+          if (data?.display_name) setAssigneeName(data.display_name);
+        }).catch(() => undefined);
+      }
       setImageUrlsLoading(next.images.length > 0);
-      setReferenceImageUrlsLoading(next.answers.length > 0);
+      const hasAnyReferenceImages = next.answers.some((answer) => extractItemReferencePaths(asTaskItemSnapshot(answer.item_snapshot)).length > 0);
+      setReferenceImageUrlsLoading(hasAnyReferenceImages);
       void loadV2TaskImageUrls(supabase, next.images).then(setImageUrls).catch(() => undefined).finally(() => setImageUrlsLoading(false));
       void loadV2TaskReferenceImageUrls(supabase, next.answers).then(setReferenceImageUrls).catch(() => undefined).finally(() => setReferenceImageUrlsLoading(false));
       setSelectedIds([]);
@@ -87,6 +156,33 @@ export function AdminV2TaskReviewPage() {
   useEffect(() => { void load(); }, [load]);
 
   const answerPositions = useMemo(() => getV2TaskAnswerPositions(detail?.task.snapshot ?? null), [detail?.task.snapshot]);
+  const groupDescriptions = useMemo(() => extractGroupDescriptions(detail?.task.snapshot), [detail?.task.snapshot]);
+  const snapshotContent = useMemo(
+    () => detail ? taskContentFromSnapshot(detail.task.name, detail.task.snapshot, referenceImageUrls) : null,
+    [detail, referenceImageUrls],
+  );
+  const taskStats = useMemo(() => {
+    const answers = detail?.answers ?? [];
+    const groupNumbers = new Set<number>();
+    let requiredCount = 0;
+    let photoCount = 0;
+    answers.forEach((answer, index) => {
+      const item = asTaskItemSnapshot(answer.item_snapshot);
+      const position = answerPositions[answer.item_id] ?? { groupNumber: 1, groupTitle: '任务项目', itemNumber: index + 1, number: `${index + 1}` };
+      groupNumbers.add(position.groupNumber);
+      if (item.is_required !== false) requiredCount += 1;
+      const fieldType = (item.field_type || 'confirmation') as TaskTemplateFieldType;
+      const imageRequirement = (item.image_requirement === 'single' || item.image_requirement === 'multiple' ? item.image_requirement : 'none') as ImageRequirement;
+      if (formatImageRequirementLabel(fieldType, imageRequirement, item.minimum_image_count ?? 2)) photoCount += 1;
+    });
+    return {
+      groupCount: Math.max(groupNumbers.size, snapshotContent?.groups.length ?? 0),
+      itemCount: answers.length,
+      photoCount,
+      requiredCount,
+    };
+  }, [answerPositions, detail?.answers, snapshotContent?.groups.length]);
+
   const isReviewable = detail ? reviewAllowed && ['submitted', 'resubmitted'].includes(detail.task.status) : false;
   const isProductSpecCorrection = detail ? isProductSpecCorrectionSnapshot(detail.task.snapshot) : false;
   const reviewableStatus = detail?.task.status === 'resubmitted' ? 'resubmitted' : 'pending';
@@ -170,19 +266,182 @@ export function AdminV2TaskReviewPage() {
     }
   };
 
+  const duplicateThisTask = () => {
+    if (!detail) return;
+    const baseContent = taskContentFromSnapshot(detail.task.name, detail.task.snapshot, referenceImageUrls);
+    const clonedContent = cloneTaskContentForCopy({
+      ...baseContent,
+      allowOverdue: detail.task.allow_overdue ?? baseContent.allowOverdue,
+      category: detail.task.category || baseContent.category || 'temporary',
+      requiresReview: detail.task.requires_review ?? baseContent.requiresReview,
+    });
+    const audiences = (detail.task.target_audiences?.length ? detail.task.target_audiences : ['staff', 'manager']) as TaskAudience[];
+    saveTaskDuplicateDraft({
+      completionMode: detail.task.assigned_profile_id ? 'single' : 'shared',
+      content: clonedContent,
+      creationMode: 'single',
+      inventoryCategoryCodes: (detail.task.inventory_category_codes ?? []) as ProductCategoryCode[],
+      inventoryLinkEnabled: Boolean(detail.task.requires_inventory),
+      managerReviewEnabled: Boolean(detail.task.manager_review_enabled),
+      profileIds: detail.task.assigned_profile_id ? [detail.task.assigned_profile_id] : [],
+      relatedContentId: detail.task.related_sop_id ?? detail.task.related_notice_id ?? '',
+      relatedContentType: detail.task.related_sop_id ? 'sop' : detail.task.related_notice_id ? 'notice' : 'none',
+      sourceName: detail.task.name,
+      sourceTemplateId: detail.task.template_id ?? null,
+      sourceType: 'task',
+      storeIds: detail.task.store_id ? [detail.task.store_id] : [],
+      targetAudiences: audiences,
+    });
+    navigate('/app/admin/tasks/publish?duplicate=1');
+  };
+
   const isAdmin = auth.profile?.role === 'admin';
-  return <PageShell eyebrow={`门店运营系统 · ${isAdmin ? '管理员' : '店长'}审核`} title={detail?.task.name ?? '任务'} backTo={isAdmin ? '/app/admin/tasks' : '/app/todos'} contentGapClassName="gap-3">
+  const storeName = detail
+    ? (auth.availableStores ?? []).find((store) => store.id === detail.task.store_id)?.name ?? ''
+    : '';
+  const waitingForPublication = detail ? detail.task.publish_notified_at === null : false;
+  const overdue = detail ? !waitingForPublication && isV2TaskOverdue(detail.task) : false;
+  const audienceSummary = detail
+    ? detail.task.assigned_profile_id
+      ? `指定人员：${assigneeName ?? '已指定个人'}`
+      : `门店全体（${((detail.task.target_audiences?.length ? detail.task.target_audiences : ['staff', 'manager']) as TaskAudience[]).map((item) => audienceLabels[item] ?? item).join('、')}）`
+    : '';
+  const hasAnySubmittedOrDraftProgress = detail
+    ? ['in_progress', 'submitted', 'resubmitted', 'approved', 'rejected'].includes(detail.task.status)
+      || detail.answers.some((answer) => answer.answer !== null && answer.answer !== undefined)
+      || detail.images.length > 0
+    : false;
+
+  return <PageShell eyebrow={`门店运营系统 · ${isAdmin ? '任务详情与审核' : '店长审核'}`} title={detail?.task.name ?? '任务详情'} backTo={isAdmin ? '/app/admin/tasks' : '/app/todos'} contentGapClassName="gap-3">
     {detail ? <>
-      <section className="ui-card p-4">
-        <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold text-slate-700">{detail.task.task_no}</p><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass[detail.task.status]}`}>{v2TaskStatusLabel[detail.task.status]}</span></div>
-        <p className="mt-2 text-sm text-slate-500">截止 {new Date(detail.task.due_at).toLocaleString('zh-CN')}{detail.submitterName ? ` · 提交人：${detail.submitterName}` : ''}</p>
-        {linkedInventory ? <Link className="ui-button-primary mt-3 w-full sm:w-auto" state={{ backTo: location.pathname }} to={`/app/history/${linkedInventory.id}`}>
+      <section className="ui-card space-y-3 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-mono text-xs font-semibold text-slate-500">{detail.task.task_no}</p>
+            <h2 className="mt-0.5 text-lg font-bold text-slate-900">{detail.task.name}</h2>
+          </div>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {waitingForPublication ? (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900">定时待发布</span>
+            ) : (
+              <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass[detail.task.status]}`}>{v2TaskStatusLabel[detail.task.status]}</span>
+            )}
+            {overdue && detail.task.status !== 'overdue' ? (
+              <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span>
+            ) : null}
+            {detail.task.schedule_id ? (
+              <span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-800">周期任务</span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="grid gap-2 rounded-xl border border-slate-100 bg-slate-50/80 p-3 text-xs sm:grid-cols-2">
+          {storeName ? (
+            <div className="flex items-start gap-2">
+              <Store className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <div className="min-w-0">
+                <span className="text-slate-500">适用门店</span>
+                <p className="mt-0.5 font-semibold text-slate-800">{storeName}</p>
+              </div>
+            </div>
+          ) : null}
+          <div className="flex items-start gap-2">
+            <Users className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <div className="min-w-0">
+              <span className="text-slate-500">接收对象</span>
+              <p className="mt-0.5 font-semibold text-slate-800">{audienceSummary}</p>
+            </div>
+          </div>
+          <div className="flex items-start gap-2">
+            <CalendarClock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <div className="min-w-0">
+              <span className="text-slate-500">{waitingForPublication ? '计划发布 / 截止时间' : '验收截止时间'}</span>
+              <p className="mt-0.5 font-semibold text-slate-800">
+                {waitingForPublication && detail.task.publish_at ? `${formatDateTime(detail.task.publish_at)} 发布 · ` : ''}
+                截止 {formatDateTime(detail.task.due_at)}
+              </p>
+              {detail.submitterName ? <p className="mt-0.5 text-slate-600">提交人：{detail.submitterName}</p> : null}
+            </div>
+          </div>
+          <div className="flex items-start gap-2">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <div className="min-w-0">
+              <span className="text-slate-500">执行与审核规则</span>
+              <p className="mt-0.5 font-semibold text-slate-800">
+                {detail.task.requires_review === false ? '提交后直接通过' : '需要管理员审核'}
+                {' · '}
+                {detail.task.allow_overdue ? '允许逾期补交' : '不允许逾期补交'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2">
+          <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2 text-center">
+            <p className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-500"><Layers className="h-3.5 w-3.5 text-brand-600" />分组</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">{taskStats.groupCount}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2 text-center">
+            <p className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-500"><ListChecks className="h-3.5 w-3.5 text-brand-600" />检查项</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">{taskStats.itemCount}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2 text-center">
+            <p className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-500"><CheckSquare className="h-3.5 w-3.5 text-emerald-600" />必填</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">{taskStats.requiredCount}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2 text-center">
+            <p className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-500"><Camera className="h-3.5 w-3.5 text-amber-600" />需拍照</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">{taskStats.photoCount}</p>
+          </div>
+        </div>
+
+        {snapshotContent?.description?.trim() ? (
+          <div className="rounded-xl border border-brand-100 bg-brand-50/60 p-3">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-brand-800"><FileText className="h-3.5 w-3.5" />任务说明</p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{snapshotContent.description.trim()}</p>
+          </div>
+        ) : null}
+
+        {(detail.task.related_sop_id || detail.task.related_notice_id) && detail.task.related_content_title ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-brand-100 bg-brand-50/70 px-3 py-2.5 text-xs">
+            {detail.task.related_sop_id ? <BookOpenCheck className="h-4 w-4 shrink-0 text-brand-700" /> : <Megaphone className="h-4 w-4 shrink-0 text-brand-700" />}
+            <span className="min-w-0 flex-1 text-brand-900">
+              <b className="mr-1.5">{detail.task.related_sop_id ? '关联 SOP' : '关联公告'}</b>
+              {detail.task.related_content_title}
+            </span>
+          </div>
+        ) : null}
+
+        {detail.task.requires_inventory && detail.task.inventory_category_codes?.length ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-brand-100 bg-brand-50/70 px-3 py-2.5 text-xs">
+            <ClipboardList className="h-4 w-4 shrink-0 text-brand-700" />
+            <span className="min-w-0 flex-1 text-brand-900">
+              <b className="mr-1.5">关联点货范围</b>
+              {detail.task.inventory_category_codes.map(productCategoryLabel).join('、')}
+            </span>
+          </div>
+        ) : null}
+
+        {linkedInventory ? <Link className="ui-button-primary w-full sm:w-auto" state={{ backTo: location.pathname }} to={`/app/history/${linkedInventory.id}`}>
           <ClipboardCheck className="h-5 w-5" />打开关联点货单
         </Link> : null}
-        {detail.task.status === 'resubmitted' ? <FeedbackBanner className="mt-3" title="整改内容已重新提交" tone="info">本轮只需复审标有“重新提交”的项目，其他项目保留原审核结果。</FeedbackBanner> : null}
-        {detail.task.manager_review_enabled ? <p className="mt-2 rounded-lg bg-brand-50 px-3 py-2 text-xs leading-5 text-brand-800">员工提交可由本门店店长或管理员审核；店长提交仍只允许管理员审核。</p> : null}
-        {!isReviewable && ['submitted', 'resubmitted'].includes(detail.task.status) ? <FeedbackBanner className="mt-3" title="等待管理员审核" tone="info">该任务由店长提交，或发布时未开放店长审核，当前账号只能查看。</FeedbackBanner> : null}
-        {isAdmin && !['approved', 'cancelled'].includes(detail.task.status) ? <button className="ui-button-secondary mt-3 border-red-200 text-red-700 hover:bg-red-50" onClick={() => setShowWithdrawConfirm(true)} type="button">撤回任务</button> : null}
+        {detail.task.status === 'resubmitted' ? <FeedbackBanner title="整改内容已重新提交" tone="info">本轮只需复审标有“重新提交”的项目，其他项目保留原审核结果。</FeedbackBanner> : null}
+        {detail.task.manager_review_enabled ? <p className="rounded-lg bg-brand-50 px-3 py-2 text-xs leading-5 text-brand-800">员工提交可由本门店店长或管理员审核；店长提交仍只允许管理员审核。</p> : null}
+        {!isReviewable && ['submitted', 'resubmitted'].includes(detail.task.status) ? <FeedbackBanner title="等待管理员审核" tone="info">该任务由店长提交，或发布时未开放店长审核，当前账号只能查看。</FeedbackBanner> : null}
+
+        {isAdmin ? (
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button className="ui-button-primary flex-1 sm:flex-none" onClick={duplicateThisTask} type="button">
+              <Copy className="h-4 w-4" />
+              复制此任务
+            </button>
+            {!['approved', 'cancelled'].includes(detail.task.status) ? (
+              <button className="ui-button-secondary border-red-200 text-red-700 hover:bg-red-50" onClick={() => setShowWithdrawConfirm(true)} type="button">
+                撤回任务
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {detail.task.requires_inventory ? <section className="ui-card p-4">
@@ -212,10 +471,26 @@ export function AdminV2TaskReviewPage() {
         const position = answerPositions[answer.item_id] ?? { groupNumber: 1, groupTitle: '任务项目', itemNumber: index + 1, number: `${index + 1}` };
         const previous = index > 0 ? answerPositions[detail.answers[index - 1].item_id] : null;
         const showGroup = index === 0 || previous?.groupNumber !== position.groupNumber;
+        const groupDesc = groupDescriptions[position.groupNumber];
         const canReview = isReviewable && answer.review_status === reviewableStatus;
         const decision = decisions[answer.item_id];
+        const fieldType = (item.field_type || 'confirmation') as TaskTemplateFieldType;
+        const imageRequirement = (item.image_requirement === 'single' || item.image_requirement === 'multiple' ? item.image_requirement : 'none') as ImageRequirement;
+        const photoLabel = formatImageRequirementLabel(fieldType, imageRequirement, item.minimum_image_count ?? 2);
+        const options = extractItemOptions(item.options);
+        const refPaths = extractItemReferencePaths(item);
+        const formattedAnswer = formatAnswer(answer.answer, item.answer_schema);
+        const hasAnswerValue = answer.answer !== null && answer.answer !== undefined && answer.answer !== '';
         return <div key={answer.id}>
-          {showGroup ? <div className="mb-2 flex items-center gap-2 px-1"><span className="rounded-md bg-brand-600 px-2 py-1 text-xs font-bold text-white">分组 {position.groupNumber}</span><h2 className="font-bold text-slate-800">{position.groupTitle}</h2></div> : null}
+          {showGroup ? (
+            <div className="mb-2 flex items-start gap-2 px-1">
+              <span className="mt-0.5 shrink-0 rounded-md bg-brand-600 px-2 py-1 text-xs font-bold text-white">分组 {position.groupNumber}</span>
+              <div className="min-w-0">
+                <h2 className="font-bold text-slate-800">{position.groupTitle}</h2>
+                {groupDesc ? <p className="mt-0.5 whitespace-pre-wrap text-xs leading-5 text-slate-500">{groupDesc}</p> : null}
+              </div>
+            </div>
+          ) : null}
           <article className={`ui-card block p-4 ${canReview ? 'cursor-pointer select-none' : ''} ${selectedIds.includes(answer.item_id) ? 'ring-2 ring-brand-500 ring-offset-1' : ''} ${decision === 'rejected' || answer.review_status === 'rejected' ? 'border-red-300 bg-red-50/20' : decision === 'approved' || answer.review_status === 'approved' ? 'border-emerald-200 bg-emerald-50/20' : answer.review_status === 'resubmitted' ? 'border-amber-300 bg-amber-50/30' : ''}`} onClick={(event) => {
             if (!canReview || (event.target as HTMLElement).closest('button, input, textarea, select, a, [role="button"]')) return;
             toggleSelected(answer.item_id);
@@ -223,10 +498,55 @@ export function AdminV2TaskReviewPage() {
             <div className="flex gap-3">
               {canReview ? <input aria-label={`选择审核项目：${position.number} ${item.label}`} checked={selectedIds.includes(answer.item_id)} className="mt-1 h-5 w-5" onChange={() => toggleSelected(answer.item_id)} type="checkbox" /> : <span className="mt-0.5 inline-flex h-6 min-w-10 items-center justify-center rounded-md bg-slate-100 px-1.5 text-xs font-bold text-slate-600">{position.number}</span>}
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2"><b>{canReview ? `${position.number} ${item.label}` : item.label}</b><ReviewStatusBadge decision={decision} status={answer.review_status} /></div>
-                <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">{formatAnswer(answer.answer, item.answer_schema)}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <b>{canReview ? `${position.number} ${item.label}` : item.label}{item.is_required !== false ? <span className="ml-0.5 text-red-600">*</span> : null}</b>
+                  {(hasAnySubmittedOrDraftProgress || answer.review_status !== 'pending' || decision) ? (
+                    <ReviewStatusBadge decision={decision} status={answer.review_status} />
+                  ) : null}
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                    {fieldTypeLabel[fieldType] ?? fieldType}
+                  </span>
+                  {item.is_required === false ? (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500">选填</span>
+                  ) : null}
+                  {photoLabel ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                      <Camera className="h-3 w-3" />
+                      {photoLabel}
+                    </span>
+                  ) : null}
+                </div>
+
+                {item.guidance?.trim() ? (
+                  <div className="mt-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-700">
+                    <span className="font-semibold text-slate-500">标准说明：</span>
+                    <span className="whitespace-pre-wrap break-words">{item.guidance.trim()}</span>
+                  </div>
+                ) : null}
+
+                {['single_choice', 'multi_choice'].includes(fieldType) && options.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-slate-500">可选项：</span>
+                    {options.map((option) => (
+                      <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs text-slate-700" key={option}>{option}</span>
+                    ))}
+                  </div>
+                ) : null}
+
+                <TaskReferenceImagePreview loading={referenceImageUrlsLoading && refPaths.length > 0} urls={referenceImageUrls[answer.item_id] ?? []} />
+
+                <div className={`mt-2.5 rounded-lg px-3 py-2 ${hasAnswerValue ? 'border border-slate-200/80 bg-white' : 'bg-slate-50/70'}`}>
+                  <p className="text-[11px] font-semibold text-slate-500">执行反馈</p>
+                  <p className={`mt-0.5 whitespace-pre-wrap break-words text-sm leading-6 ${hasAnswerValue ? 'font-medium text-slate-800' : 'text-slate-400'}`}>
+                    {formattedAnswer}
+                  </p>
+                  {answer.note?.trim() ? <p className="mt-1 text-xs text-slate-500">备注：{answer.note.trim()}</p> : null}
+                </div>
+
                 {canReview && isProductSpecCorrection && decision === 'rejected' ? <textarea aria-label={`驳回原因：${item.label}（选填）`} className="ui-input mt-3 min-h-20 py-3" onChange={(event) => setItemNotes((current) => ({ ...current, [answer.item_id]: event.target.value }))} onClick={(event) => event.stopPropagation()} placeholder="驳回原因（选填）" value={itemNotes[answer.item_id] ?? ''} /> : null}
-                <TaskReferenceImagePreview loading={referenceImageUrlsLoading} urls={referenceImageUrls[answer.item_id] ?? []} />
                 <div className="mt-3"><TaskImagePreview imageUrls={imageUrls} images={images} loading={imageUrlsLoading} /></div>
               </div>
             </div>

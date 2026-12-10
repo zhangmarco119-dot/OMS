@@ -211,11 +211,72 @@ const mergePersistedReferenceImages = async (client: Client, input: TaskTemplate
   };
 };
 
+const isOwnedTemplateItemPath = (templateId: string | null, itemId: string, path: string) => Boolean(
+  templateId && path.startsWith(`${templateId}/${itemId}/`),
+);
+
+const copyReferenceImageToTemplateItem = async (
+  client: Client,
+  templateId: string,
+  itemId: string,
+  sourcePath: string,
+) => {
+  const bucket = client.storage.from('v2-task-template-reference-images');
+  const extMatch = sourcePath.match(/\.(jpg|png|webp)$/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+  const destPath = `${templateId}/${itemId}/${createUuid()}.${ext}`;
+
+  let copied = false;
+  if (typeof bucket.copy === 'function') {
+    const { error: copyError } = await bucket.copy(sourcePath, destPath);
+    if (!copyError) copied = true;
+  }
+  if (!copied) {
+    const { data: downloaded, error: downloadError } = await bucket.download(sourcePath);
+    if (downloadError || !downloaded) return null;
+    const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const { error: uploadError } = await bucket.upload(destPath, downloaded, {
+      cacheControl: '3600',
+      contentType: downloaded.type || contentType,
+      upsert: false,
+    });
+    if (uploadError) return null;
+  }
+
+  const { error: attachError } = await client.rpc('attach_v2_task_template_reference_image', {
+    p_item_id: itemId,
+    p_path: destPath,
+    p_template_id: templateId,
+  });
+  if (attachError) {
+    await bucket.remove([destPath]);
+    return null;
+  }
+  return destPath;
+};
+
 export const saveTaskTemplate = async (client: Client, input: TaskTemplateDraft): Promise<SavedTaskTemplate> => {
   // A mobile photo picker may briefly suspend the page. Preserve any image link
   // that already reached the server even if a restored browser draft is stale.
   // Explicit image removal updates the server immediately, so it is not restored.
   const draft = validateTaskTemplateDraft(await mergePersistedReferenceImages(client, input));
+  const foreignReferences: Array<{ itemId: string; paths: string[] }> = [];
+  const sanitizedGroups: TaskTemplateGroupDraft[] = draft.groups.map((group) => ({
+    ...group,
+    items: group.items.map((item) => {
+      const allPaths = item.referenceImagePaths.length > 0
+        ? item.referenceImagePaths
+        : item.referenceImagePath ? [item.referenceImagePath] : [];
+      const ownedPaths = allPaths.filter((path) => isOwnedTemplateItemPath(draft.id, item.id, path));
+      const foreignPaths = allPaths.filter((path) => !isOwnedTemplateItemPath(draft.id, item.id, path));
+      if (foreignPaths.length > 0) foreignReferences.push({ itemId: item.id, paths: foreignPaths });
+      return {
+        ...item,
+        referenceImagePath: ownedPaths[0] ?? null,
+        referenceImagePaths: ownedPaths,
+      };
+    }),
+  }));
   const rpcInput = {
     p_fields: {
       allow_overdue: draft.allowOverdue,
@@ -227,7 +288,7 @@ export const saveTaskTemplate = async (client: Client, input: TaskTemplateDraft)
       recurrence_day: null,
       requires_review: draft.requiresReview,
     },
-    p_groups: serializeGroups(draft.groups),
+    p_groups: serializeGroups(sanitizedGroups),
     p_store_ids: draft.storeIds,
     p_template_id: draft.id,
   };
@@ -251,6 +312,11 @@ export const saveTaskTemplate = async (client: Client, input: TaskTemplateDraft)
     p_template_id: saved.id,
   });
   throwIfError(countsResult.error);
+  if (foreignReferences.length > 0) {
+    await Promise.all(foreignReferences.flatMap(({ itemId, paths }) => (
+      paths.map((sourcePath) => copyReferenceImageToTemplateItem(client, saved.id, itemId, sourcePath).catch(() => null))
+    )));
+  }
   return saved;
 };
 
@@ -289,7 +355,8 @@ export const deleteArchivedTaskTemplate = async (client: Client, templateId: str
     .select('reference_image_path,reference_image_paths')
     .eq('template_id', templateId);
   throwIfError(itemsError);
-  const paths = [...new Set((items ?? []).flatMap((item) => item.reference_image_paths.length > 0 ? item.reference_image_paths : item.reference_image_path ? [item.reference_image_path] : []))];
+  const paths = [...new Set((items ?? []).flatMap((item) => item.reference_image_paths.length > 0 ? item.reference_image_paths : item.reference_image_path ? [item.reference_image_path] : []))]
+    .filter((path) => path.startsWith(`${templateId}/`));
   if (paths.length > 0) {
     const { error } = await client.storage.from('v2-task-template-reference-images').remove(paths);
     throwIfError(error);

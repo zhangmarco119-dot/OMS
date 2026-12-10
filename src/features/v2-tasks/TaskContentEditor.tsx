@@ -26,6 +26,8 @@ export function TaskContentEditor({
   managerReviewEnabled,
   onManagerReviewEnabledChange,
   advancedOptions,
+  saveLabel = '保存并同步',
+  subtitle = '任务修改后立即同步给员工',
   title = '编辑已发布任务',
 }: {
   busy: boolean;
@@ -41,6 +43,8 @@ export function TaskContentEditor({
   managerReviewEnabled?: boolean;
   onManagerReviewEnabledChange?: (enabled: boolean) => void;
   advancedOptions?: ReactNode;
+  saveLabel?: string;
+  subtitle?: string;
   title?: string;
 }) {
   const updateGroup = (groupIndex: number, fields: Partial<TaskContentDraft['groups'][number]>) => onChange({
@@ -54,7 +58,7 @@ export function TaskContentEditor({
 
   return <div className="fixed inset-0 z-50 h-[100dvh] overflow-y-auto overscroll-contain bg-canvas px-3 pt-3 sm:px-5 sm:pt-5" role="dialog" aria-modal="true" aria-label={title}>
     <div className="mx-auto max-w-3xl space-y-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
-      <header className="ui-card sticky top-0 z-20 flex items-center justify-between p-3.5"><div><p className="text-xs font-bold text-brand-700">任务修改后立即同步给员工</p><h2 className="text-xl font-bold">{title}</h2></div><button aria-label="关闭任务编辑" className="ui-icon-button" onClick={onCancel} type="button"><X className="h-5 w-5" /></button></header>
+      <header className="ui-card sticky top-0 z-20 flex items-center justify-between p-3.5"><div><p className="text-xs font-bold text-brand-700">{subtitle}</p><h2 className="text-xl font-bold">{title}</h2></div><button aria-label="关闭任务编辑" className="ui-icon-button" onClick={onCancel} type="button"><X className="h-5 w-5" /></button></header>
       <p className="rounded-lg bg-brand-50 p-3 text-xs leading-5 text-brand-800">这里可以像编辑模板一样修改完整任务内容。新增项目会立即加入员工当前任务；已有填写内容的项目不能直接删除或改变字段类型，以避免员工数据丢失。</p>
       <section className="ui-card grid gap-3 p-4 sm:grid-cols-2">
         <label className="text-sm font-semibold">任务名称<input className="ui-input mt-1" onChange={(event) => onChange({ ...draft, name: event.target.value })} value={draft.name} /></label>
@@ -73,7 +77,7 @@ export function TaskContentEditor({
         <button className="ui-button-secondary mt-3 px-3" onClick={() => updateGroup(groupIndex, { items: [...group.items, createEmptyTaskContentItem()] })} type="button"><Plus className="h-4 w-4" />添加项目</button>
       </section>)}
       <button className="ui-button-secondary" onClick={() => onChange({ ...draft, groups: [...draft.groups, createEmptyTaskContentGroup()] })} type="button"><Plus className="h-4 w-4" />添加分组</button>
-      <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur"><div className="mx-auto grid max-w-3xl grid-cols-2 gap-2"><button className="ui-button-secondary" onClick={onCancel} type="button">取消</button><button className="ui-button-primary" disabled={busy} onClick={onSave} type="button">{busy ? '正在保存' : '保存并同步'}</button></div></div>
+      <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur"><div className="mx-auto grid max-w-3xl grid-cols-2 gap-2"><button className="ui-button-secondary" onClick={onCancel} type="button">取消</button><button className="ui-button-primary" disabled={busy} onClick={onSave} type="button">{busy ? '正在保存' : saveLabel}</button></div></div>
     </div>
   </div>;
 }

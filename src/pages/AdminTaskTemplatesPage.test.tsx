@@ -6,8 +6,10 @@ import { useAuth } from '../features/auth/AuthContext';
 import { createEmptyTaskTemplate } from '../features/task-templates/templateForm';
 import {
   loadTaskTemplateDraft,
+  loadTaskTemplateDraftImageUrls,
   loadTaskCategories,
   loadTaskTemplates,
+  publishTaskTemplate,
   renameTaskTemplate,
   retractTaskTemplate,
   saveTaskTemplate,
@@ -22,8 +24,10 @@ vi.mock('../services/task-templates.service', async (importOriginal) => {
   return {
     ...original,
     loadTaskTemplateDraft: vi.fn(),
+    loadTaskTemplateDraftImageUrls: vi.fn(),
     loadTaskCategories: vi.fn(),
     loadTaskTemplates: vi.fn(),
+    publishTaskTemplate: vi.fn(),
     renameTaskTemplate: vi.fn(),
     retractTaskTemplate: vi.fn(),
     saveTaskTemplate: vi.fn(),
@@ -170,7 +174,7 @@ describe('AdminTaskTemplatesPage reference images', () => {
       due_time: null,
       id: templateId,
       name: '旧模板名称',
-      recurrence: 'none',
+      recurrence: 'none' as const,
       recurrence_day: null,
       requires_review: true,
       status: 'published',
@@ -189,5 +193,92 @@ describe('AdminTaskTemplatesPage reference images', () => {
     await waitFor(() => expect(renameTaskTemplate).toHaveBeenCalledWith(expect.anything(), templateId, '设备尺寸采集'));
     expect(retractTaskTemplate).not.toHaveBeenCalled();
     expect(saveTaskTemplate).not.toHaveBeenCalled();
+  });
+
+  it('opens a clear template preview by clicking anywhere on a published card and duplicates it into a new editable draft', async () => {
+    const templateId = '00000000-0000-4000-8000-000000000040';
+    const publishedTemplate = {
+      allow_overdue: true,
+      category: 'weekly_clean',
+      created_at: '2026-07-13T00:00:00Z',
+      created_by: '00000000-0000-4000-8000-000000000002',
+      current_version: 3,
+      description: '每周一上午完成冷柜与操作台深度清洁',
+      due_time: null,
+      id: templateId,
+      name: '每周深度清洁',
+      recurrence: 'none' as const,
+      recurrence_day: null,
+      requires_review: true,
+      status: 'published' as const,
+      storeIds: ['00000000-0000-4000-8000-000000000001'],
+      updated_at: '2026-07-13T00:00:00Z',
+    };
+    const draft = createEmptyTaskTemplate(publishedTemplate.storeIds);
+    draft.id = templateId;
+    draft.name = publishedTemplate.name;
+    draft.description = publishedTemplate.description;
+    draft.groups[0].title = '制冷设备';
+    draft.groups[0].description = '断电后擦拭密封条';
+    draft.groups[0].items[0] = {
+      ...draft.groups[0].items[0],
+      fieldType: 'single_choice',
+      guidance: '门封条无发霉与积水',
+      imageRequirement: 'multiple',
+      isRequired: true,
+      label: '冷柜门封条清洁',
+      minimumImageCount: 3,
+      optionsText: '合格\n需整改',
+      referenceImagePath: `${templateId}/item-1/ref.jpg`,
+      referenceImagePaths: [`${templateId}/item-1/ref.jpg`],
+      referenceImageUrl: null,
+      referenceImageUrls: [],
+    };
+    let resolveImages: ((value: typeof draft) => void) | undefined;
+    vi.mocked(loadTaskTemplates).mockResolvedValue([publishedTemplate]);
+    vi.mocked(loadTaskTemplateDraft).mockResolvedValue(draft);
+    vi.mocked(loadTaskTemplateDraftImageUrls).mockReturnValue(new Promise((resolve) => { resolveImages = resolve; }));
+    vi.mocked(publishTaskTemplate).mockResolvedValue({ status: 'published' });
+
+    render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AdminTaskTemplatesPage /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByText('每周深度清洁'));
+
+    const previewDialog = await screen.findByRole('dialog', { name: '任务模板详情' });
+    expect(previewDialog).toHaveTextContent('每周一上午完成冷柜与操作台深度清洁');
+    expect(previewDialog).toHaveTextContent('制冷设备');
+    expect(previewDialog).toHaveTextContent('断电后擦拭密封条');
+    expect(previewDialog).toHaveTextContent('冷柜门封条清洁');
+    expect(previewDialog).toHaveTextContent('门封条无发霉与积水');
+    expect(previewDialog).toHaveTextContent('至少上传 3 张图');
+    expect(previewDialog).toHaveTextContent('合格');
+    expect(previewDialog).toHaveTextContent('正在加载图片');
+
+    resolveImages?.({
+      ...draft,
+      groups: draft.groups.map((group) => ({
+        ...group,
+        items: group.items.map((item) => ({
+          ...item,
+          referenceImageUrl: 'https://signed.example/ref.jpg',
+          referenceImageUrls: ['https://signed.example/ref.jpg'],
+        })),
+      })),
+    });
+    expect(await within(previewDialog).findByAltText('参考图片 1')).toHaveAttribute('src', 'https://signed.example/ref.jpg');
+
+    fireEvent.click(within(previewDialog).getByRole('button', { name: '复制此任务' }));
+
+    const editorDialog = await screen.findByRole('dialog', { name: '每周深度清洁（副本）' });
+    expect(within(editorDialog).getByText('新建模板')).toBeInTheDocument();
+    const nameInput = within(editorDialog).getByLabelText('模板名称');
+    fireEvent.change(nameInput, { target: { value: '每周深度清洁（二店版）' } });
+    fireEvent.click(within(editorDialog).getByRole('button', { name: '保存并发布' }));
+
+    await waitFor(() => expect(saveTaskTemplate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      id: null,
+      name: '每周深度清洁（二店版）',
+    })));
+    await waitFor(() => expect(publishTaskTemplate).toHaveBeenCalledWith(expect.anything(), '00000000-0000-4000-8000-000000000003'));
   });
 });

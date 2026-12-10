@@ -1,7 +1,8 @@
-import { Archive, ClipboardPlus, Pencil, Plus, RefreshCw, Rocket, Save, Trash2, Undo2, X } from 'lucide-react';
+import { Archive, ChevronRight, ClipboardPlus, Copy, Eye, Pencil, Plus, RefreshCw, Rocket, Save, ShieldCheck, Store, Trash2, Undo2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PageShell } from '../components/layout/PageShell';
+import { LoadingState } from '../components/ui/Feedback';
 import { ProgressiveImage } from '../components/ui/ProgressiveImage';
 import { ImageViewer } from '../components/ui/ImageViewer';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
@@ -19,6 +20,9 @@ import {
   type TaskTemplateItemDraft,
 } from '../features/task-templates/templateForm';
 import { TaskTemplateReferenceImageUpload } from '../features/task-templates/TaskTemplateReferenceImageUpload';
+import { TaskExecutionPreview } from '../features/v2-tasks/TaskExecutionPreview';
+import { TaskStructurePreview } from '../features/v2-tasks/TaskStructurePreview';
+import { cloneTemplateDraftForCopy, templateDraftToPreviewGroups } from '../features/v2-tasks/taskDuplicateDraft';
 import { useAuth } from '../features/auth/AuthContext';
 import { supabase } from '../lib/supabase';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
@@ -112,6 +116,12 @@ export function AdminTaskTemplatesPage() {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [renamingTemplate, setRenamingTemplate] = useState<TaskTemplateListItem | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [inspectingTemplate, setInspectingTemplate] = useState<TaskTemplateListItem | null>(null);
+  const [inspectingDraft, setInspectingDraft] = useState<TaskTemplateDraft | null>(null);
+  const [inspectingLoading, setInspectingLoading] = useState(false);
+  const [inspectingImagesLoading, setInspectingImagesLoading] = useState(false);
+  const [employeePreviewDraft, setEmployeePreviewDraft] = useState<TaskTemplateDraft | null>(null);
+  const inspectingRequestIdRef = useRef(0);
   const draftRef = useRef<TaskTemplateDraft | null>(null);
   const draftStorageKey = auth.profile ? `storehub:v2-task-template-draft:${auth.profile.id}` : null;
 
@@ -149,6 +159,45 @@ export function AdminTaskTemplatesPage() {
   }
 
   const storeName = (id: string) => auth.availableStores.find((store) => store.id === id)?.short_name ?? '未知门店';
+
+  const openTemplateDetail = async (template: TaskTemplateListItem) => {
+    if (!supabase) return;
+    const requestId = ++inspectingRequestIdRef.current;
+    setMessage(null);
+    setInspectingTemplate(template);
+    setInspectingDraft(null);
+    setInspectingLoading(true);
+    setInspectingImagesLoading(false);
+    try {
+      const metadataDraft = await loadTaskTemplateDraft(supabase, template);
+      if (requestId !== inspectingRequestIdRef.current) return;
+      setInspectingDraft(metadataDraft);
+      setInspectingLoading(false);
+      const hasRefs = metadataDraft.groups.some((group) => group.items.some((item) => item.referenceImagePaths.length > 0));
+      if (hasRefs) {
+        setInspectingImagesLoading(true);
+        void loadTaskTemplateDraftImageUrls(supabase, metadataDraft).then((loadedDraft) => {
+          if (requestId !== inspectingRequestIdRef.current) return;
+          setInspectingDraft((current) => current?.id === loadedDraft.id ? loadedDraft : current);
+        }).catch(() => undefined).finally(() => {
+          if (requestId === inspectingRequestIdRef.current) setInspectingImagesLoading(false);
+        });
+      }
+    } catch (error) {
+      if (requestId !== inspectingRequestIdRef.current) return;
+      setInspectingLoading(false);
+      setMessage(error instanceof Error ? error.message : '加载模板详情失败。');
+    }
+  };
+
+  const duplicateTemplateFromDetail = () => {
+    if (!inspectingDraft) return;
+    const cloned = cloneTemplateDraftForCopy(inspectingDraft);
+    setInspectingTemplate(null);
+    setInspectingDraft(null);
+    setMessage(null);
+    setDraft(cloned);
+  };
 
   const editTemplate = async (template: TaskTemplateListItem) => {
     if (!supabase) return;
@@ -215,7 +264,20 @@ export function AdminTaskTemplatesPage() {
 
   const deleteReferenceImage = async (itemId: string, path: string) => {
     const currentDraft = draftRef.current;
-    if (!supabase || !currentDraft?.id) throw new Error('模板草稿尚未保存，无法删除参考图片。');
+    if (!currentDraft) throw new Error('模板草稿尚未加载。');
+    // For a brand-new or duplicated draft referencing an image from another
+    // template, detach locally without deleting the original template's asset.
+    if (!currentDraft.id || !path.startsWith(`${currentDraft.id}/`)) {
+      const targetItem = currentDraft.groups.flatMap((group) => group.items).find((item) => item.id === itemId);
+      const remainingPaths = (targetItem?.referenceImagePaths ?? []).filter((entry) => entry !== path);
+      const updatedDraft = removeReferenceImage(currentDraft, itemId, remainingPaths);
+      draftRef.current = updatedDraft;
+      setDraft(updatedDraft);
+      setSuccessMessage('已从当前草稿移除该参考图片。');
+      setMessage(null);
+      return;
+    }
+    if (!supabase) throw new Error('模板草稿尚未保存，无法删除参考图片。');
     setBusy(true);
     try {
       const remainingPaths = await deleteTaskTemplateReferenceImage(supabase, currentDraft.id, itemId, path);
@@ -329,7 +391,113 @@ export function AdminTaskTemplatesPage() {
     {status === 'error' && message ? <p className="rounded-lg bg-red-50 p-4 text-sm text-red-700">{message}</p> : null}
     {status === 'loading' ? <p className="rounded-lg bg-white p-5 font-semibold text-slate-600 shadow-sm">正在加载任务模板</p> : null}
     {status === 'ready' && visibleTemplates.length === 0 ? <p className="rounded-lg bg-white p-8 text-center text-slate-500 shadow-sm">{scope === 'archived' ? '暂无已归档模板。' : '当前分类还没有模板。'}</p> : null}
-    {status === 'ready' ? <div className="grid gap-3 md:grid-cols-2">{visibleTemplates.map((template) => <article className="rounded-lg bg-white p-4 shadow-sm" key={template.id}><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-brand-700">{categoryName(template.category)} · v{template.current_version}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{template.name}</h2></div><span className={`rounded-full px-3 py-1 text-xs font-bold ${statusClass[template.status]}`}>{statusLabel[template.status]}</span></div><p className="mt-2 line-clamp-2 text-sm text-slate-600">{template.description || '无额外说明'}</p><p className="mt-3 text-xs text-slate-500">适用：{template.storeIds.map(storeName).join('、') || '未配置门店'} · {template.requires_review ? '需要审核' : '无需审核'}</p>{template.status !== 'archived' ? <div className="mt-4 grid grid-cols-2 gap-2"><button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-brand-200 text-sm font-bold text-brand-700" disabled={busy} onClick={() => openRename(template)} type="button"><Pencil className="h-4 w-4" />重命名</button><button className="min-h-10 rounded-lg border border-slate-200 text-sm font-bold" disabled={busy} onClick={() => void editTemplate(template)} type="button">编辑内容</button>{template.status === 'published' ? <button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-amber-200 text-sm font-bold text-amber-800" disabled={busy} onClick={() => void retract(template)} type="button"><Undo2 className="h-4 w-4" />撤回</button> : <button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg bg-brand-600 text-sm font-bold text-white" disabled={busy} onClick={() => void publish(template)} type="button"><Rocket className="h-4 w-4" />发布</button>}<button aria-label={`归档${template.name}`} className={`inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border text-sm font-bold ${template.status === 'published' ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400' : 'border-slate-200 text-slate-600'}`} disabled={busy || template.status === 'published'} onClick={() => void archive(template)} type="button"><Archive className="h-4 w-4" />归档</button></div> : <button className="mt-4 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-red-200 text-sm font-bold text-red-700" disabled={busy} onClick={() => void deleteArchived(template)} type="button"><Trash2 className="h-4 w-4" />删除模板</button>}</article>)}</div> : null}
+    {status === 'ready' ? <div className="grid gap-3 md:grid-cols-2">{visibleTemplates.map((template) => <article className="cursor-pointer rounded-lg border border-transparent bg-white p-4 shadow-sm transition hover:border-brand-300 hover:shadow-md" key={template.id} onClick={(event) => {
+      if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+      void openTemplateDetail(template);
+    }}><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-brand-700">{categoryName(template.category)} · v{template.current_version}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{template.name}</h2></div><span className={`rounded-full px-3 py-1 text-xs font-bold ${statusClass[template.status]}`}>{statusLabel[template.status]}</span></div><p className="mt-2 line-clamp-2 text-sm text-slate-600">{template.description || '无额外说明'}</p><div className="mt-3 flex items-center justify-between gap-2"><p className="min-w-0 truncate text-xs text-slate-500">适用：{template.storeIds.map(storeName).join('、') || '未配置门店'} · {template.requires_review ? '需要审核' : '无需审核'}</p><span className="inline-flex shrink-0 items-center text-xs font-semibold text-brand-700">查看详情<ChevronRight className="h-3.5 w-3.5" /></span></div>{template.status !== 'archived' ? <div className="mt-4 grid grid-cols-2 gap-2"><button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-brand-200 text-sm font-bold text-brand-700" disabled={busy} onClick={() => openRename(template)} type="button"><Pencil className="h-4 w-4" />重命名</button><button className="min-h-10 rounded-lg border border-slate-200 text-sm font-bold" disabled={busy} onClick={() => void editTemplate(template)} type="button">编辑内容</button>{template.status === 'published' ? <button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-amber-200 text-sm font-bold text-amber-800" disabled={busy} onClick={() => void retract(template)} type="button"><Undo2 className="h-4 w-4" />撤回</button> : <button className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg bg-brand-600 text-sm font-bold text-white" disabled={busy} onClick={() => void publish(template)} type="button"><Rocket className="h-4 w-4" />发布</button>}<button aria-label={`归档${template.name}`} className={`inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border text-sm font-bold ${template.status === 'published' ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400' : 'border-slate-200 text-slate-600'}`} disabled={busy || template.status === 'published'} onClick={() => void archive(template)} type="button"><Archive className="h-4 w-4" />归档</button></div> : <button className="mt-4 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-red-200 text-sm font-bold text-red-700" disabled={busy} onClick={() => void deleteArchived(template)} type="button"><Trash2 className="h-4 w-4" />删除模板</button>}</article>)}</div> : null}
+
+    {inspectingTemplate ? <div aria-label="任务模板详情" aria-modal="true" className="fixed inset-0 z-50 h-[100dvh] overflow-y-auto overscroll-contain bg-canvas px-3 pt-3 sm:px-5 sm:pt-5" role="dialog">
+      <div className="mx-auto max-w-3xl space-y-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
+        <header className="ui-card sticky top-0 z-20 flex items-center justify-between gap-3 p-3.5">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-brand-700">{categoryName(inspectingTemplate.category)} · v{inspectingTemplate.current_version} · 任务详情预览</p>
+            <h2 className="truncate text-lg font-bold text-slate-900">{inspectingTemplate.name}</h2>
+          </div>
+          <button aria-label="关闭模板详情" className="ui-icon-button" onClick={() => { setInspectingTemplate(null); setInspectingDraft(null); }} type="button">
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+
+        <section className="ui-card space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-bold text-slate-900">模板基本信息</span>
+            <span className={`rounded-full px-3 py-0.5 text-xs font-bold ${statusClass[inspectingTemplate.status]}`}>{statusLabel[inspectingTemplate.status]}</span>
+          </div>
+          <div className="grid gap-2 rounded-xl border border-slate-100 bg-slate-50/80 p-3 text-xs sm:grid-cols-2">
+            <div className="flex items-start gap-2">
+              <Store className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <div>
+                <span className="text-slate-500">适用门店</span>
+                <p className="mt-0.5 font-semibold text-slate-800">{inspectingTemplate.storeIds.map(storeName).join('、') || '未配置门店'}</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <div>
+                <span className="text-slate-500">审核与逾期规则</span>
+                <p className="mt-0.5 font-semibold text-slate-800">
+                  {inspectingTemplate.requires_review ? '需要管理员审核' : '无需管理员审核'}
+                  {' · '}
+                  {inspectingTemplate.allow_overdue ? '允许逾期补交' : '不允许逾期补交'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {inspectingLoading ? (
+          <LoadingState label="正在加载模板检查内容" />
+        ) : inspectingDraft ? (
+          <TaskStructurePreview
+            description={inspectingDraft.description}
+            groups={templateDraftToPreviewGroups(inspectingDraft)}
+            referenceImagesLoading={inspectingImagesLoading}
+          />
+        ) : (
+          <p className="ui-card p-5 text-center text-sm text-slate-500">未能加载模板具体内容。</p>
+        )}
+      </div>
+
+      <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
+        <div className={`mx-auto grid max-w-3xl gap-2 ${inspectingTemplate.status !== 'archived' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          <button
+            className="ui-button-secondary px-2 text-xs sm:text-sm"
+            disabled={!inspectingDraft}
+            onClick={() => inspectingDraft && setEmployeePreviewDraft(inspectingDraft)}
+            type="button"
+          >
+            <Eye className="h-4 w-4" />
+            员工端预览
+          </button>
+          {inspectingTemplate.status !== 'archived' ? (
+            <button
+              className="ui-button-secondary px-2 text-xs sm:text-sm"
+              disabled={busy}
+              onClick={() => {
+                const target = inspectingTemplate;
+                setInspectingTemplate(null);
+                setInspectingDraft(null);
+                void editTemplate(target);
+              }}
+              type="button"
+            >
+              <Pencil className="h-4 w-4" />
+              编辑内容
+            </button>
+          ) : null}
+          <button
+            className="ui-button-primary px-2 text-xs sm:text-sm"
+            disabled={busy || !inspectingDraft}
+            onClick={duplicateTemplateFromDetail}
+            type="button"
+          >
+            <Copy className="h-4 w-4" />
+            复制此任务
+          </button>
+        </div>
+      </div>
+    </div> : null}
+
+    {employeePreviewDraft ? (
+      <TaskExecutionPreview
+        draft={employeePreviewDraft}
+        dueLabel="发布时设置"
+        inventoryCategoryCodes={[]}
+        inventoryLinkEnabled={false}
+        onClose={() => setEmployeePreviewDraft(null)}
+        relatedContent={null}
+      />
+    ) : null}
 
     {draft ? <TemplateEditor busy={busy} categories={categories} draft={draft} errorMessage={message} onCancel={() => { setDraft(null); setMessage(null); }} onChange={setDraft} onDeleteReferenceImage={deleteReferenceImage} onPublishSave={() => void save(true)} onSave={() => void save()} onUploadReferenceImage={uploadReferenceImage} stores={auth.availableStores} /> : null}
     {renamingTemplate ? <div className="fixed inset-0 z-50 overflow-y-auto bg-black/45 p-4" role="dialog" aria-modal="true" aria-labelledby="rename-template-title"><form className="mx-auto mt-24 max-w-md rounded-xl bg-white p-4 shadow-xl" onSubmit={(event) => { event.preventDefault(); void rename(); }}><div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold" id="rename-template-title">重命名任务模板</h2><button aria-label="关闭重命名" className="ui-icon-button" disabled={busy} onClick={() => { setRenamingTemplate(null); setRenameValue(''); setMessage(null); }} type="button"><X className="h-5 w-5" /></button></div><label className="mt-4 block text-sm font-semibold">新的模板名称<input aria-label="新的模板名称" autoFocus className="ui-input mt-1.5" maxLength={100} onChange={(event) => setRenameValue(event.target.value)} value={renameValue} /></label><p className="mt-2 text-xs leading-5 text-slate-500">只修改模板名称，不会改变发布状态，也不会改动已经发布的历史任务。</p><div className="mt-5 grid grid-cols-2 gap-2"><button className="ui-button-secondary" disabled={busy} onClick={() => { setRenamingTemplate(null); setRenameValue(''); setMessage(null); }} type="button">取消</button><button className="ui-button-primary" disabled={busy || !renameValue.trim() || renameValue.trim() === renamingTemplate.name} type="submit">保存名称</button></div></form></div> : null}

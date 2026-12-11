@@ -1,4 +1,4 @@
-import { BookOpenCheck, CalendarClock, ChevronRight, ClipboardList, Copy, Eye, Megaphone, PauseCircle, Pencil, Rocket, Search, Store, Undo2, Users, X } from 'lucide-react';
+import { BookOpenCheck, CalendarClock, ChevronRight, ClipboardCheck, ClipboardList, Copy, Eye, Megaphone, PauseCircle, Pencil, Rocket, Search, ShieldCheck, Store, Undo2, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
@@ -258,6 +258,11 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
   const [inspectingScheduleLoading, setInspectingScheduleLoading] = useState(false);
   const [inspectingScheduleImagesLoading, setInspectingScheduleImagesLoading] = useState(false);
   const inspectingScheduleRequestIdRef = useRef(0);
+  const [inspectingTask, setInspectingTask] = useState<V2TaskListRow | null>(null);
+  const [inspectingTaskContent, setInspectingTaskContent] = useState<TaskContentDraft | null>(null);
+  const [inspectingTaskLoading, setInspectingTaskLoading] = useState(false);
+  const [inspectingTaskImagesLoading, setInspectingTaskImagesLoading] = useState(false);
+  const inspectingTaskRequestIdRef = useRef(0);
   const [duplicateDraft, setDuplicateDraft] = useState<TaskDuplicatePublishDraft | null>(() => publisherOnly ? readTaskDuplicateDraft() : null);
   const [duplicateContent, setDuplicateContent] = useState<TaskContentDraft | null>(() => publisherOnly ? readTaskDuplicateDraft()?.content ?? null : null);
   const [duplicateContentEditorOpen, setDuplicateContentEditorOpen] = useState(false);
@@ -681,6 +686,78 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
     setInspectingScheduleContent(null);
     navigate('/app/admin/tasks/publish?duplicate=1');
   };
+
+  const openTaskDetail = async (task: V2TaskListRow) => {
+    if (!supabase) return;
+    const requestId = ++inspectingTaskRequestIdRef.current;
+    setInspectingTask(task);
+    setInspectingTaskContent(null);
+    setInspectingTaskLoading(true);
+    setInspectingTaskImagesLoading(false);
+    try {
+      const content = await loadV2TaskContent(supabase, task.id);
+      if (requestId !== inspectingTaskRequestIdRef.current) return;
+      const metadataDraft = taskContentFromSnapshot(content.name, content.snapshot);
+      setInspectingTaskContent(metadataDraft);
+      setInspectingTaskLoading(false);
+      if (taskContentReferencePaths(metadataDraft).length > 0) {
+        setInspectingTaskImagesLoading(true);
+        void loadV2TaskContentReferenceImageUrls(supabase, content.snapshot).then((referenceUrls) => {
+          if (requestId !== inspectingTaskRequestIdRef.current) return;
+          setInspectingTaskContent(taskContentFromSnapshot(content.name, content.snapshot, referenceUrls));
+        }).catch(() => undefined).finally(() => {
+          if (requestId === inspectingTaskRequestIdRef.current) setInspectingTaskImagesLoading(false);
+        });
+      }
+    } catch (error) {
+      if (requestId !== inspectingTaskRequestIdRef.current) return;
+      setInspectingTaskLoading(false);
+      setMessage(error instanceof Error ? error.message : '任务详情加载失败');
+    }
+  };
+
+  const duplicateTask = async (task: V2TaskListRow, loadedContent?: TaskContentDraft | null) => {
+    if (!supabase) return;
+    let sourceContent = loadedContent ?? null;
+    if (!sourceContent) {
+      setBusy(true);
+      try {
+        const content = await loadV2TaskContent(supabase, task.id);
+        sourceContent = taskContentFromSnapshot(content.name, content.snapshot);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : '任务内容加载失败');
+        setBusy(false);
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    const audiences = (task.target_audiences?.length ? task.target_audiences : ['staff', 'manager']) as TaskAudience[];
+    saveTaskDuplicateDraft({
+      completionMode: task.assigned_profile_id ? 'single' : 'shared',
+      content: cloneTaskContentForCopy({
+        ...sourceContent,
+        allowOverdue: task.allow_overdue ?? sourceContent.allowOverdue,
+        category: task.category || sourceContent.category || 'temporary',
+        requiresReview: task.requires_review ?? sourceContent.requiresReview,
+      }),
+      creationMode: 'single',
+      inventoryCategoryCodes: (task.inventory_category_codes ?? []) as ProductCategoryCode[],
+      inventoryLinkEnabled: Boolean(task.requires_inventory),
+      managerReviewEnabled: Boolean(task.manager_review_enabled),
+      profileIds: task.assigned_profile_id ? [task.assigned_profile_id] : [],
+      relatedContentId: task.related_sop_id ?? task.related_notice_id ?? '',
+      relatedContentType: relatedContentTypeFromIds(task.related_sop_id, task.related_notice_id),
+      sourceName: sourceContent.name || task.name,
+      sourceTemplateId: task.template_id ?? null,
+      sourceType: 'task',
+      storeIds: task.store_id ? [task.store_id] : [],
+      targetAudiences: audiences,
+    });
+    setInspectingTask(null);
+    setInspectingTaskContent(null);
+    navigate('/app/admin/tasks/publish?duplicate=1');
+  };
   const pause = async (row: V2TaskScheduleRow) => {
     if (!supabase || !window.confirm('暂停后会撤回当前未完成任务，并停止后续自动发布，确认暂停吗？')) return;
     setBusy(true); try { await pauseV2TaskSchedule(supabase, row.id); window.dispatchEvent(new Event('storehub:todos-changed')); setMessage('周期任务已暂停。'); await load(); } catch (error) { setMessage(error instanceof Error ? error.message : '暂停失败'); } finally { setBusy(false); }
@@ -957,14 +1034,185 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
           const overdue = !waitingForPublication && isV2TaskOverdue(task, deadlineNow);
           const submitterName = task.submitted_by ? recipients.find((recipient) => recipient.id === task.submitted_by)?.display_name ?? '已提交账号' : '';
           const timeline = taskTimeline.filter((event) => event.task_id === task.id);
+          const canInlineEdit = !task.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status);
+          const awaitingReview = ['submitted', 'resubmitted'].includes(task.status);
           return <article className="ui-card cursor-pointer p-4 transition hover:border-brand-300 hover:shadow-md" key={task.id} onClick={(event) => {
             if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
-            navigate(`/app/admin/tasks/${task.id}`);
-          }}><Link className="ui-interactive block" to={`/app/admin/tasks/${task.id}`}><div className="flex items-start justify-between gap-3"><b>{task.name}</b><div className="flex max-w-[62%] flex-wrap justify-end gap-1.5">{waitingForPublication ? <><span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900">待发布</span><span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-800">定时发布</span></> : <><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">已发布</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass[task.status]}`}>{task.status === 'resubmitted' ? '已重新提交 · 待审核' : v2TaskStatusLabel[task.status]}</span>{overdue && task.status !== 'overdue' ? <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span> : null}</>}</div></div><p className="mt-2 text-sm text-slate-500">{task.task_no} · {auth.availableStores.find((store) => store.id === task.store_id)?.name}{task.assigned_profile_id ? ` · ${recipients.find((item) => item.id === task.assigned_profile_id)?.display_name ?? '指定人员'}` : ' · 门店全体'} · {task.status === 'approved' ? `完成 ${new Date(completedAt(task)).toLocaleString('zh-CN')}` : waitingForPublication ? `定时发布 ${new Date(task.publish_at).toLocaleString('zh-CN')} · 截止 ${new Date(task.due_at).toLocaleString('zh-CN')}` : `截止 ${new Date(task.due_at).toLocaleString('zh-CN')}`}{task.schedule_id ? ' · 周期任务' : ''}</p>{submitterName && ['submitted', 'resubmitted'].includes(task.status) ? <p className="mt-1 text-xs text-slate-500">提交人：{submitterName}</p> : null}<TaskSubmissionTimeline events={timeline} fallbackSubmittedAt={task.submitted_at} /><div className="mt-2.5 flex items-center justify-end text-xs font-semibold text-brand-700"><span>查看任务详情</span><ChevronRight className="h-3.5 w-3.5" /></div></Link>{!task.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status) ? <button className="ui-button-secondary mt-3 w-full" disabled={busy} onClick={(event) => { event.stopPropagation(); void startTaskEdit(task); }} type="button"><Pencil className="h-4 w-4" />编辑完整任务</button> : null}</article>;
+            void openTaskDetail(task);
+          }}>
+            <div className="flex items-start justify-between gap-3">
+              <b>{task.name}</b>
+              <div className="flex max-w-[62%] flex-wrap justify-end gap-1.5">
+                {waitingForPublication ? <><span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900">待发布</span><span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-800">定时发布</span></> : <><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">已发布</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass[task.status]}`}>{task.status === 'resubmitted' ? '已重新提交 · 待审核' : v2TaskStatusLabel[task.status]}</span>{overdue && task.status !== 'overdue' ? <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span> : null}</>}
+              </div>
+            </div>
+            <p className="mt-2 text-sm text-slate-500">{task.task_no} · {auth.availableStores.find((store) => store.id === task.store_id)?.name}{task.assigned_profile_id ? ` · ${recipients.find((item) => item.id === task.assigned_profile_id)?.display_name ?? '指定人员'}` : ' · 门店全体'} · {task.status === 'approved' ? `完成 ${new Date(completedAt(task)).toLocaleString('zh-CN')}` : waitingForPublication ? `定时发布 ${new Date(task.publish_at).toLocaleString('zh-CN')} · 截止 ${new Date(task.due_at).toLocaleString('zh-CN')}` : `截止 ${new Date(task.due_at).toLocaleString('zh-CN')}`}{task.schedule_id ? ' · 周期任务' : ''}</p>
+            {submitterName && awaitingReview ? <p className="mt-1 text-xs text-slate-500">提交人：{submitterName}</p> : null}
+            <TaskSubmissionTimeline events={timeline} fallbackSubmittedAt={task.submitted_at} />
+            <div className="mt-2.5 flex items-center justify-end text-xs font-semibold text-brand-700"><span>点击查看任务详情</span><ChevronRight className="h-3.5 w-3.5" /></div>
+            {canInlineEdit ? <button className="ui-button-secondary mt-2.5 w-full" disabled={busy} onClick={(event) => { event.stopPropagation(); void startTaskEdit(task); }} type="button"><Pencil className="h-4 w-4" />编辑完整任务</button> : null}
+            {awaitingReview ? <Link className="ui-button-primary mt-2.5 w-full" onClick={(event) => event.stopPropagation()} to={`/app/admin/tasks/${task.id}`}><ClipboardCheck className="h-4 w-4" />进入审批</Link> : null}
+          </article>;
         })}
         {(taskView === 'active' ? activeTasks : filteredCompletedTasks).length === 0 ? taskLoadStatus === 'loading' ? <LoadingState label="正在加载任务清单" /> : taskLoadStatus === 'error' ? <ErrorState message="任务清单暂时无法读取，周期任务不受影响。" onRetry={() => void load()} /> : <p className="ui-card p-4 text-sm text-slate-500">{taskView === 'active' ? '当前没有进行中的任务。' : '当前筛选条件下没有已完成任务。'}</p> : null}
       </section>
     </> : null}
+
+    {inspectingTask ? (() => {
+      const waitingForPublication = isWaitingForScheduledPublication(inspectingTask);
+      const overdue = !waitingForPublication && isV2TaskOverdue(inspectingTask, deadlineNow);
+      const canInlineEdit = !inspectingTask.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(inspectingTask.status);
+      const awaitingReview = ['submitted', 'resubmitted'].includes(inspectingTask.status);
+      const submitterName = inspectingTask.submitted_by ? recipients.find((recipient) => recipient.id === inspectingTask.submitted_by)?.display_name ?? '已提交账号' : '';
+      const audienceLabels: Record<TaskAudience, string> = { manager: '店长', part_time: '兼职', staff: '员工' };
+      const audienceSummary = inspectingTask.assigned_profile_id
+        ? `指定人员：${recipients.find((item) => item.id === inspectingTask.assigned_profile_id)?.display_name ?? '指定人员'}`
+        : `门店全体（${((inspectingTask.target_audiences?.length ? inspectingTask.target_audiences : ['staff', 'manager']) as TaskAudience[]).map((item) => audienceLabels[item] ?? item).join('、')}）`;
+      return <div aria-label="任务详情" aria-modal="true" className="fixed inset-0 z-50 h-[100dvh] overflow-y-auto overscroll-contain bg-canvas px-3 pt-3 sm:px-5 sm:pt-5" role="dialog">
+        <div className="mx-auto max-w-3xl space-y-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
+          <header className="ui-card sticky top-0 z-20 flex items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0">
+              <p className="font-mono text-xs font-bold text-brand-700">{inspectingTask.task_no} · 任务详情预览</p>
+              <h2 className="truncate text-lg font-bold text-slate-900">{inspectingTaskContent?.name ?? inspectingTask.name}</h2>
+            </div>
+            <button aria-label="关闭任务详情" className="ui-icon-button" onClick={() => { setInspectingTask(null); setInspectingTaskContent(null); }} type="button">
+              <X className="h-5 w-5" />
+            </button>
+          </header>
+
+          <section className="ui-card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-bold text-slate-900">任务发布信息</span>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                {waitingForPublication ? (
+                  <>
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900">待发布</span>
+                    <span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-xs font-bold text-violet-800">定时发布</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">已发布</span>
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${v2TaskStatusClass[inspectingTask.status]}`}>
+                      {inspectingTask.status === 'resubmitted' ? '已重新提交 · 待审核' : v2TaskStatusLabel[inspectingTask.status]}
+                    </span>
+                    {overdue && inspectingTask.status !== 'overdue' ? (
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span>
+                    ) : null}
+                  </>
+                )}
+                {inspectingTask.schedule_id ? <span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-xs font-bold text-violet-800">周期任务</span> : null}
+              </div>
+            </div>
+
+            <div className="grid gap-2 rounded-xl border border-slate-100 bg-slate-50/80 p-3 text-xs sm:grid-cols-2">
+              <div className="flex items-start gap-2">
+                <Store className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <div>
+                  <span className="text-slate-500">适用门店</span>
+                  <p className="mt-0.5 font-semibold text-slate-800">{auth.availableStores.find((store) => store.id === inspectingTask.store_id)?.name ?? '未设置'}</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-2">
+                <Users className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <div>
+                  <span className="text-slate-500">接收对象</span>
+                  <p className="mt-0.5 font-semibold text-slate-800">{audienceSummary}</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-2">
+                <CalendarClock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <div>
+                  <span className="text-slate-500">{inspectingTask.status === 'approved' ? '完成时间' : waitingForPublication ? '定时发布 / 截止' : '验收截止时间'}</span>
+                  <p className="mt-0.5 font-semibold text-slate-800">
+                    {inspectingTask.status === 'approved'
+                      ? new Date(completedAt(inspectingTask)).toLocaleString('zh-CN')
+                      : waitingForPublication
+                        ? `${new Date(inspectingTask.publish_at).toLocaleString('zh-CN')} 发布 · 截止 ${new Date(inspectingTask.due_at).toLocaleString('zh-CN')}`
+                        : new Date(inspectingTask.due_at).toLocaleString('zh-CN')}
+                  </p>
+                  {submitterName ? <p className="mt-0.5 text-slate-500">提交人：{submitterName}</p> : null}
+                </div>
+              </div>
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <div>
+                  <span className="text-slate-500">执行与审核规则</span>
+                  <p className="mt-0.5 font-semibold text-slate-800">
+                    {inspectingTask.requires_review === false ? '提交后直接通过' : '需要管理员审核'}
+                    {' · '}
+                    {inspectingTask.allow_overdue ? '允许逾期补交' : '不允许逾期补交'}
+                    {inspectingTask.manager_review_enabled ? ' · 允许店长审核' : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {(inspectingTask.related_sop_id || inspectingTask.related_notice_id) && inspectingTask.related_content_title ? (
+              <div className="flex items-center gap-2 rounded-xl border border-brand-100 bg-brand-50/70 px-3 py-2 text-xs text-brand-900">
+                {inspectingTask.related_sop_id ? <BookOpenCheck className="h-4 w-4 shrink-0 text-brand-700" /> : <Megaphone className="h-4 w-4 shrink-0 text-brand-700" />}
+                <span><b className="mr-1.5">{inspectingTask.related_sop_id ? '关联 SOP' : '关联公告'}</b>{inspectingTask.related_content_title}</span>
+              </div>
+            ) : null}
+
+            {inspectingTask.requires_inventory && inspectingTask.inventory_category_codes?.length ? (
+              <div className="flex items-center gap-2 rounded-xl border border-brand-100 bg-brand-50/70 px-3 py-2 text-xs text-brand-900">
+                <ClipboardList className="h-4 w-4 shrink-0 text-brand-700" />
+                <span><b className="mr-1.5">关联点货范围</b>{inspectingTask.inventory_category_codes.map(productCategoryLabel).join('、')}</span>
+              </div>
+            ) : null}
+          </section>
+
+          {inspectingTaskLoading ? (
+            <LoadingState label="正在加载任务检查内容" />
+          ) : inspectingTaskContent ? (
+            <TaskStructurePreview
+              description={inspectingTaskContent.description}
+              groups={taskContentToPreviewGroups(inspectingTaskContent)}
+              referenceImagesLoading={inspectingTaskImagesLoading}
+            />
+          ) : (
+            <p className="ui-card p-5 text-center text-sm text-slate-500">未能加载任务具体内容。</p>
+          )}
+        </div>
+
+        <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
+          <div className={`mx-auto grid max-w-3xl gap-2 ${canInlineEdit ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            <Link
+              className="ui-button-secondary px-2 text-xs sm:text-sm"
+              to={`/app/admin/tasks/${inspectingTask.id}`}
+            >
+              <ClipboardCheck className="h-4 w-4" />
+              {awaitingReview ? '进入审批' : '查看提交记录'}
+            </Link>
+            {canInlineEdit ? (
+              <button
+                className="ui-button-secondary px-2 text-xs sm:text-sm"
+                disabled={busy}
+                onClick={() => {
+                  const target = inspectingTask;
+                  setInspectingTask(null);
+                  setInspectingTaskContent(null);
+                  void startTaskEdit(target);
+                }}
+                type="button"
+              >
+                <Pencil className="h-4 w-4" />
+                编辑完整任务
+              </button>
+            ) : null}
+            <button
+              className="ui-button-primary px-2 text-xs sm:text-sm"
+              disabled={busy || inspectingTaskLoading}
+              onClick={() => void duplicateTask(inspectingTask, inspectingTaskContent)}
+              type="button"
+            >
+              <Copy className="h-4 w-4" />
+              复制此任务
+            </button>
+          </div>
+        </div>
+      </div>;
+    })() : null}
 
     {inspectingSchedule ? <div aria-label="周期任务详情" aria-modal="true" className="fixed inset-0 z-50 h-[100dvh] overflow-y-auto overscroll-contain bg-canvas px-3 pt-3 sm:px-5 sm:pt-5" role="dialog">
       <div className="mx-auto max-w-3xl space-y-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">

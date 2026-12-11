@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TaskTemplateDraft } from '../features/task-templates/templateForm';
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   loadRelatedContent: vi.fn(),
   loadScheduleContent: vi.fn(),
   loadSchedules: vi.fn(),
+  loadTaskContent: vi.fn(),
   loadTemplateDraft: vi.fn(),
   loadTemplateDraftImages: vi.fn(),
   loadTasks: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('../services/v2-tasks.service', async (importOriginal) => {
   const original = await importOriginal<typeof import('../services/v2-tasks.service')>();
   return {
     ...original,
+    loadV2TaskContent: mocks.loadTaskContent,
     loadV2TaskRecipients: mocks.loadRecipients,
     loadV2TaskRelatedContentOptions: mocks.loadRelatedContent,
     loadV2TaskScheduleContent: mocks.loadScheduleContent,
@@ -62,6 +64,7 @@ describe('AdminV2TasksPage navigation', () => {
     mocks.loadTemplateDraftImages.mockResolvedValue(null);
     mocks.loadRecipients.mockResolvedValue([]);
     mocks.loadRelatedContent.mockResolvedValue([]);
+    mocks.loadTaskContent.mockResolvedValue({ name: '任务详情', snapshot: { groups: [], template: { category: 'closing', description: '任务说明' } } });
     mocks.loadScheduleContent.mockResolvedValue({ name: '周期检查', snapshot: { groups: [], template: { category: 'closing', description: '说明' } } });
   });
 
@@ -403,8 +406,12 @@ describe('AdminV2TasksPage navigation', () => {
     fireEvent.click(screen.getByRole('tab', { name: '已完成任务 1' }));
 
     expect(screen.getByRole('heading', { name: '已完成任务' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /每日打烊/ })).toHaveAttribute('href', '/app/admin/tasks/completed-task');
+    expect(screen.getByText('每日打烊')).toBeInTheDocument();
     expect(screen.queryByText('仍在进行')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('每日打烊'));
+    const detailDialog = await screen.findByRole('dialog', { name: '任务详情' });
+    expect(within(detailDialog).getByRole('link', { name: '查看提交记录' })).toHaveAttribute('href', '/app/admin/tasks/completed-task');
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '关闭任务详情' }));
     expect(screen.getByRole('tab', { name: '选择某日' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '选择某月' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: '选择时间区间' })).toBeInTheDocument();
@@ -711,5 +718,83 @@ describe('AdminV2TasksPage navigation', () => {
       null,
       { categoryCodes: expect.any(Array), enabled: false },
     );
+  });
+
+  it('opens task detail preview when clicking anywhere on a published task card and copies it into publish mode', async () => {
+    mocks.loadTasks.mockResolvedValue([{
+      allow_overdue: false,
+      assigned_profile_id: null,
+      category: 'inspection',
+      due_at: '2026-09-05T14:00:00.000Z',
+      id: 'published-task-1',
+      inventory_category_codes: [],
+      manager_review_enabled: true,
+      name: '早班设备巡检',
+      publish_at: '2026-09-04T01:00:00.000Z',
+      publish_notified_at: '2026-09-04T01:00:01.000Z',
+      related_content_title: null,
+      related_notice_id: null,
+      related_sop_id: null,
+      requires_inventory: false,
+      requires_review: true,
+      reviewed_at: null,
+      schedule_id: null,
+      status: 'pending',
+      store_id: 'store-1',
+      submitted_at: null,
+      target_audiences: ['staff', 'manager'],
+      task_no: 'TASK-INSPECT-1',
+      template_id: 'template-1',
+      updated_at: '2026-09-04T01:00:00.000Z',
+    }]);
+    mocks.loadTaskContent.mockResolvedValue({
+      name: '早班设备巡检',
+      snapshot: {
+        groups: [{
+          description: '开业前完成冷链检查',
+          id: 'group-1',
+          items: [{
+            field_type: 'single_choice',
+            guidance: '确认冷柜温度保持在 0-4℃',
+            id: 'item-1',
+            image_requirement: 'multiple',
+            is_required: true,
+            label: '冷柜温度记录',
+            minimum_image_count: 2,
+            options: ['正常', '偏高'],
+          }],
+          title: '冷链设备',
+        }],
+        template: { category: 'inspection', description: '每日开业前设备检查说明' },
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/admin/tasks']}>
+        <Routes>
+          <Route element={<AdminV2TasksPage />} path="/app/admin/tasks" />
+          <Route element={<div data-testid="publish-duplicate-route">进入复制发布页</div>} path="/app/admin/tasks/publish" />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByText('TASK-INSPECT-1 · 测试门店 · 门店全体 · 截止', { exact: false }));
+
+    const dialog = await screen.findByRole('dialog', { name: '任务详情' });
+    expect(dialog).toHaveTextContent('每日开业前设备检查说明');
+    expect(dialog).toHaveTextContent('开业前完成冷链检查');
+    expect(dialog).toHaveTextContent('冷柜温度记录');
+    expect(dialog).toHaveTextContent('确认冷柜温度保持在 0-4℃');
+    expect(dialog).toHaveTextContent('至少上传 2 张图');
+    expect(dialog).toHaveTextContent('正常');
+    expect(dialog).toHaveTextContent('偏高');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '复制此任务' }));
+
+    expect(await screen.findByTestId('publish-duplicate-route')).toBeInTheDocument();
+    const stored = JSON.parse(window.sessionStorage.getItem('storehub:v2-task-duplicate-draft') || '{}');
+    expect(stored.sourceName).toBe('早班设备巡检');
+    expect(stored.content.name).toBe('早班设备巡检（副本）');
+    expect(stored.storeIds).toEqual(['store-1']);
   });
 });

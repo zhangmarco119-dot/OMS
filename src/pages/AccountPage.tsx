@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
+import { NetworkRouteSwitcher } from '../components/network/NetworkRouteSwitcher';
 import { StatusBadge } from '../components/ui/Feedback';
 import { FormField } from '../components/ui/FormField';
 import { useAuth } from '../features/auth/AuthContext';
@@ -94,6 +95,7 @@ export function AccountPage() {
             <span className="flex-1 font-semibold text-ink">修改密码</span>
             <ChevronRight className="h-5 w-5 text-slate-400" aria-hidden="true" />
           </button>
+          <NetworkRouteSwitcher isAuthenticated variant="row" />
           <Link className="flex min-h-14 items-center gap-3 border-t border-slate-100 px-4 text-left transition hover:bg-slate-50/80 sm:px-5" to="/app/account/about">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700"><CircleHelp className="h-[18px] w-[18px]" aria-hidden="true" /></span>
             <span className="flex-1 font-semibold text-ink">关于系统</span>

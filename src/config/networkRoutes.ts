@@ -2,8 +2,6 @@ export type NetworkRouteId = 'tencent-direct' | 'cloudflare-fallback';
 export type StoreHubAppEnvironment = 'development' | 'production';
 
 export interface NetworkRouteOption {
-  badge: string;
-  description: string;
   environment: StoreHubAppEnvironment;
   id: NetworkRouteId;
   label: string;
@@ -14,47 +12,39 @@ export interface NetworkRouteOption {
 
 const DEVELOPMENT_ROUTES: readonly NetworkRouteOption[] = [
   {
-    badge: '推荐',
-    description: '直连腾讯云新加坡服务器，不绕 Cloudflare，国内打开与上传更流畅',
     environment: 'development',
     id: 'tencent-direct',
-    label: '线路一 · 腾讯云直连',
+    label: '线路一',
     origin: 'https://storehub-dev.43-163-113-19.sslip.io',
     recommended: true,
-    shortLabel: '腾讯云直连',
+    shortLabel: '线路一',
   },
   {
-    badge: '备用',
-    description: 'Cloudflare Pages 代理线路，主线路网络波动时可临时切回',
     environment: 'development',
     id: 'cloudflare-fallback',
-    label: '线路二 · Cloudflare 备用',
+    label: '线路二',
     origin: 'https://oms-store-development.pages.dev',
     recommended: false,
-    shortLabel: 'Cloudflare 备用',
+    shortLabel: '线路二',
   },
 ] as const;
 
 const PRODUCTION_ROUTES: readonly NetworkRouteOption[] = [
   {
-    badge: '推荐',
-    description: '直连腾讯云新加坡服务器，不绕 Cloudflare，国内打开与上传更流畅',
     environment: 'production',
     id: 'tencent-direct',
-    label: '线路一 · 腾讯云直连',
+    label: '线路一',
     origin: 'https://storehub-prod.43-163-113-19.sslip.io',
     recommended: true,
-    shortLabel: '腾讯云直连',
+    shortLabel: '线路一',
   },
   {
-    badge: '备用',
-    description: 'Cloudflare Pages 代理线路，主线路网络波动时可临时切回',
     environment: 'production',
     id: 'cloudflare-fallback',
-    label: '线路二 · Cloudflare 备用',
+    label: '线路二',
     origin: 'https://oms-store-management.pages.dev',
     recommended: false,
-    shortLabel: 'Cloudflare 备用',
+    shortLabel: '线路二',
   },
 ] as const;
 

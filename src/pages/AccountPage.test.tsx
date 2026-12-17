@@ -19,15 +19,17 @@ describe('AccountPage system information entry', () => {
     render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AccountPage /></MemoryRouter>);
   };
 
-  it('links the administrator My menu to About System', () => {
+  it('links the administrator My menu to About System and shows route switching', () => {
     renderAccount('admin');
 
     expect(screen.getByRole('link', { name: /关于系统/ })).toHaveAttribute('href', '/app/account/about');
+    expect(screen.getByRole('button', { name: /切换线路/ })).toBeInTheDocument();
   });
 
-  it.each(['staff', 'manager'] as const)('shows About System and the role manual to %s accounts', (role) => {
+  it.each(['staff', 'manager'] as const)('shows About System, route switching, and the role manual to %s accounts', (role) => {
     renderAccount(role);
 
     expect(screen.getByRole('link', { name: /关于系统/ })).toHaveAttribute('href', '/app/account/about');
+    expect(screen.getByRole('button', { name: /切换线路/ })).toBeInTheDocument();
   });
 });

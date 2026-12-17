@@ -117,6 +117,7 @@ public class MainActivity extends ComponentActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setUserAgentString(settings.getUserAgentString() + " StoreHubAndroid/" + BuildConfig.VERSION_NAME + " StoreHubMultiRoute/1");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
@@ -131,6 +132,10 @@ public class MainActivity extends ComponentActivity {
             WebViewCompat.addWebMessageListener(web, "StoreHubDownloads", trustedOrigins(),
                 (view, messageData, source, mainFrame, reply) -> {
                     if (mainFrame && trusted(source)) receiveExport(messageData.getData());
+                });
+            WebViewCompat.addWebMessageListener(web, "StoreHubRoute", trustedOrigins(),
+                (view, messageData, source, mainFrame, reply) -> {
+                    if (mainFrame && trusted(source)) receiveRouteSwitch(messageData.getData());
                 });
         } else {
             new AlertDialog.Builder(this).setMessage("请更新 Android System WebView，以支持 APP 文件导出。").setPositiveButton("知道了", null).show();
@@ -201,18 +206,31 @@ public class MainActivity extends ComponentActivity {
             }
         });
         web.setDownloadListener((url, agent, disposition, mime, length) -> {
-            if (!"https".equals(Uri.parse(url).getScheme())) { toast("请通过导出按钮保存文件"); return; }
+            Uri parsedUrl = Uri.parse(url);
+            if (!"https".equals(parsedUrl.getScheme())) { toast("请通过导出按钮保存文件"); return; }
             try {
-                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                DownloadManager.Request request = new DownloadManager.Request(parsedUrl);
                 request.addRequestHeader("User-Agent", agent);
                 String cookies = CookieManager.getInstance().getCookie(url);
                 if (cookies != null) request.addRequestHeader("Cookie", cookies);
                 String filename = android.webkit.URLUtil.guessFileName(url, disposition, mime);
+                boolean isApk = filename.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")
+                    || (parsedUrl.getPath() != null && parsedUrl.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".apk"));
+                if (isApk) {
+                    String versionQuery = parsedUrl.getQueryParameter("v");
+                    if (versionQuery != null && versionQuery.matches("[0-9]+(?:\\.[0-9]+)*")) {
+                        String flavor = BuildConfig.APPLICATION_ID.endsWith(".development") ? "development" : "production";
+                        filename = "storehub-" + flavor + "-" + versionQuery + ".apk";
+                    } else if (!filename.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+                        filename = "storehub-update.apk";
+                    }
+                    mime = "application/vnd.android.package-archive";
+                }
                 request.setMimeType(mime);
                 request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                 request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
                 ((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(request);
-                toast("下载已开始");
+                toast(isApk ? "安装包下载中，完成后请在通知栏点击安装" : "下载已开始");
             } catch (Exception e) { toast("下载失败，请重试"); }
         });
         if (state == null || web.restoreState(state) == null) web.loadUrl(activeOrigin() + "/app");
@@ -263,6 +281,30 @@ public class MainActivity extends ComponentActivity {
             if (!candidate.equals(current)) return candidate;
         }
         return current;
+    }
+
+    private void receiveRouteSwitch(String data) {
+        try {
+            if (data == null || data.isEmpty()) return;
+            String targetUrl = data.trim();
+            if (targetUrl.startsWith("{")) {
+                JSONObject payload = new JSONObject(targetUrl);
+                if (!"navigate".equals(payload.optString("action"))) return;
+                targetUrl = payload.optString("url", "").trim();
+            }
+            if (targetUrl.isEmpty()) return;
+            Uri targetUri = Uri.parse(targetUrl);
+            String matchedOrigin = trustedOriginFor(targetUri);
+            if (matchedOrigin == null) return;
+            final String resolvedUrl = targetUrl;
+            saveActiveOrigin(matchedOrigin);
+            runOnUiThread(() -> {
+                pageError = false;
+                errorPanel.setVisibility(View.GONE);
+                web.setVisibility(View.VISIBLE);
+                web.loadUrl(resolvedUrl);
+            });
+        } catch (Exception ignored) { }
     }
     private void openExternal(Uri uri) {
         String scheme = uri.getScheme();

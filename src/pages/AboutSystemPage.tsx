@@ -1,21 +1,45 @@
-import { ArrowRight, BookOpenText, CalendarDays, CheckCircle2, Info, ShieldCheck, Store, Users } from 'lucide-react';
+import { ArrowRight, BookOpenText, CalendarDays, CheckCircle2, Download, Info, ShieldCheck, Store, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
+import { currentRelease } from '../config/release';
 import { systemReleaseHistory, systemVersion } from '../config/version';
 import { useAuth } from '../features/auth/AuthContext';
+import { getAndroidApkDownloadUrl, getAndroidShellInfo } from '../lib/androidShell';
 
 export function AboutSystemPage() {
   const auth = useAuth();
   const isAdmin = auth.profile?.role === 'admin';
+  const androidShell = getAndroidShellInfo();
+  const apkNeedsUpdate = androidShell.isAndroidApp
+    && (!androidShell.shellVersion || androidShell.shellVersion !== currentRelease.version);
+
   return (
     <PageShell eyebrow="门店运营系统" title="关于系统" backTo="/app/account" contentGapClassName="gap-3">
       <section className="ui-card p-5">
         <div className="flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand-50 text-brand-700"><Store className="h-7 w-7" aria-hidden="true" /></div>
-          <div><h2 className="text-lg font-bold text-ink">门店运营系统</h2><p className="mt-1 text-sm font-semibold text-brand-700">当前版本：{systemVersion}</p></div>
+          <div>
+            <h2 className="text-lg font-bold text-ink">门店运营系统</h2>
+            <p className="mt-1 text-sm font-semibold text-brand-700">当前版本：{systemVersion}</p>
+            {androidShell.isAndroidApp ? (
+              <p className="mt-0.5 text-xs font-medium text-slate-600">
+                安卓安装包：{androidShell.shellVersion ? `v${androidShell.shellVersion}` : '旧版本（需更新）'}
+              </p>
+            ) : null}
+          </div>
         </div>
         <p className="mt-4 text-sm leading-7 text-slate-600">用于门店点货、订货、到货、任务、公告、SOP、考勤、自主延时工作和预估工资等日常协作。当前账号可查看与角色对应的功能和使用说明。</p>
+        {apkNeedsUpdate ? (
+          <a
+            className="ui-button-secondary mt-3 inline-flex w-full sm:w-auto"
+            download
+            href={getAndroidApkDownloadUrl(currentRelease.environment, currentRelease.version, true)}
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            下载新版安卓 APP（v{currentRelease.version}）
+          </a>
+        ) : null}
       </section>
 
       <section aria-labelledby="manuals-title" className="space-y-3">

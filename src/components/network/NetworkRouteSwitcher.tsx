@@ -1,4 +1,4 @@
-import { ArrowLeftRight, CheckCircle2, ChevronRight, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, ChevronRight, Download, X } from 'lucide-react';
 import { useState } from 'react';
 
 import {
@@ -8,6 +8,8 @@ import {
   getEnvironmentNetworkRoutes,
   type NetworkRouteOption,
 } from '../../config/networkRoutes';
+import { currentRelease } from '../../config/release';
+import { getAndroidApkDownloadUrl, getAndroidShellInfo, navigateInsideAndroidApp } from '../../lib/androidShell';
 
 interface NetworkRouteSwitcherProps {
   className?: string;
@@ -26,6 +28,9 @@ export function NetworkRouteSwitcher({
   const environment = currentAppEnvironment();
   const routes = getEnvironmentNetworkRoutes(environment);
   const activeRoute = detectCurrentNetworkRoute(undefined, environment);
+  const androidShell = getAndroidShellInfo();
+  const needsAndroidApkUpdate = androidShell.isAndroidApp && !androidShell.supportsInAppRouteSwitch;
+  const apkDownloadUrl = getAndroidApkDownloadUrl(environment, currentRelease.version, true);
 
   const handleSelectRoute = (route: NetworkRouteOption) => {
     if (activeRoute?.id === route.id) {
@@ -36,6 +41,9 @@ export function NetworkRouteSwitcher({
     setOpen(false);
     if (onNavigate) {
       onNavigate(targetUrl);
+      return;
+    }
+    if (navigateInsideAndroidApp(targetUrl)) {
       return;
     }
     window.location.replace(targetUrl);
@@ -124,6 +132,23 @@ export function NetworkRouteSwitcher({
 
             {isAuthenticated ? (
               <p className="mt-3 text-center text-xs text-slate-400">切换后需重新登录</p>
+            ) : null}
+
+            {needsAndroidApkUpdate ? (
+              <div className="mt-3.5 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-xs leading-5 text-amber-900">
+                <p className="flex items-start gap-1.5 font-semibold">
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>当前安卓安装包为旧版，切换线路会跳转浏览器，请先下载覆盖安装新版 APP。</span>
+                </p>
+                <a
+                  className="ui-interactive mt-2.5 inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-brand-600 px-3 py-2 text-xs font-bold text-white hover:bg-brand-700"
+                  download
+                  href={apkDownloadUrl}
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  下载新版安卓 APP（v{currentRelease.version}）
+                </a>
+              </div>
             ) : null}
           </div>
         </div>

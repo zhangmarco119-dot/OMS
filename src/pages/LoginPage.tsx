@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../features/auth/AuthContext';
+import { NetworkRouteSwitcher } from '../components/network/NetworkRouteSwitcher';
 import { FeedbackBanner } from '../components/ui/Feedback';
 import { FormField } from '../components/ui/FormField';
 import { loginSchema, type LoginFormValues } from '../features/auth/loginSchema';
@@ -129,7 +130,8 @@ export function LoginPage() {
           </button>
         </div>
       </form>
-      <p className="mt-5 text-xs font-medium text-slate-500">{systemVersion}</p>
+      <NetworkRouteSwitcher className="mt-4" variant="card" />
+      <p className="mt-4 text-xs font-medium text-slate-500">{systemVersion}</p>
       <a className="ui-interactive mt-3 inline-flex min-h-11 items-center gap-2 rounded-full border border-brand-200/80 bg-white/90 px-4 text-sm font-semibold text-brand-700 shadow-card hover:bg-brand-50" download href={`/downloads/storehub-${currentRelease.environment}.apk`}>
         <Download aria-hidden="true" className="h-4 w-4" />
         {currentRelease.environment === 'development' ? '下载安卓测试版' : '下载安卓 APP'}

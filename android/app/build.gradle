@@ -5,6 +5,10 @@ def productionUrl = providers.gradleProperty('storehubProductionUrl').orElse('ht
 if (productionUrl && !(productionUrl ==~ /https:\/\/[a-zA-Z0-9.-]+(:443)?/)) {
     throw new GradleException('storehubProductionUrl must be an HTTPS origin without a path.')
 }
+def productionDirectUrl = providers.gradleProperty('storehubProductionDirectUrl').orElse('https://storehub-prod.43-163-113-19.sslip.io').get()
+if (productionDirectUrl && !(productionDirectUrl ==~ /https:\/\/[a-zA-Z0-9.-]+(:443)?/)) {
+    throw new GradleException('storehubProductionDirectUrl must be an HTTPS origin without a path.')
+}
 android {
     namespace 'com.storehub.app'
     compileSdk 36
@@ -23,11 +27,13 @@ android {
             dimension 'environment'
             applicationIdSuffix '.development'
             resValue 'string', 'app_name', 'StoreHub 测试版'
+            buildConfigField 'String', 'DIRECT_WEB_ORIGIN', '"https://storehub-dev.43-163-113-19.sslip.io"'
             buildConfigField 'String', 'WEB_ORIGIN', '"https://oms-store-development.pages.dev"'
         }
         production {
             dimension 'environment'
             resValue 'string', 'app_name', 'StoreHub'
+            buildConfigField 'String', 'DIRECT_WEB_ORIGIN', '"' + productionDirectUrl + '"'
             buildConfigField 'String', 'WEB_ORIGIN', '"' + productionUrl + '"'
         }
     }

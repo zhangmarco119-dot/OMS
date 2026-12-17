@@ -40,11 +40,14 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /** The deployed website owns every route, permission, feature and Supabase connection. */
 public class MainActivity extends ComponentActivity {
     private static final int PICK_FILE = 10, SAVE_FILE = 11;
+    private static final String PREFS_NAME = "storehub_prefs";
+    private static final String PREF_ACTIVE_ORIGIN = "active_origin";
     private WebView web;
     private LinearLayout errorPanel;
     private ProgressBar progress;
@@ -54,6 +57,7 @@ public class MainActivity extends ComponentActivity {
     private OutputStream exportStream;
     private long exportSize, exportExpected;
     private boolean saving;
+    private boolean pageError;
     private String downloadScript;
 
     @Override public void onCreate(Bundle state) {
@@ -76,8 +80,24 @@ public class MainActivity extends ComponentActivity {
         errorPanel.addView(message);
         Button retry = new Button(this);
         retry.setText("重新加载");
-        retry.setOnClickListener(v -> { errorPanel.setVisibility(View.GONE); web.setVisibility(View.VISIBLE); web.loadUrl(BuildConfig.WEB_ORIGIN + "/app"); });
+        retry.setOnClickListener(v -> {
+            errorPanel.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            web.loadUrl(activeOrigin() + "/app");
+        });
         errorPanel.addView(retry);
+        if (trustedOrigins().size() > 1) {
+            Button switchRoute = new Button(this);
+            switchRoute.setText("切换线路重试");
+            switchRoute.setOnClickListener(v -> {
+                String nextOrigin = alternateOrigin();
+                saveActiveOrigin(nextOrigin);
+                errorPanel.setVisibility(View.GONE);
+                web.setVisibility(View.VISIBLE);
+                web.loadUrl(nextOrigin + "/app");
+            });
+            errorPanel.addView(switchRoute);
+        }
         errorPanel.setVisibility(View.GONE);
         root.addView(errorPanel);
         web = new WebView(this);
@@ -108,7 +128,7 @@ public class MainActivity extends ComponentActivity {
             }
         } catch (Exception e) { toast("文件导出模块加载失败"); }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(web, "StoreHubDownloads", Collections.singleton(BuildConfig.WEB_ORIGIN),
+            WebViewCompat.addWebMessageListener(web, "StoreHubDownloads", trustedOrigins(),
                 (view, messageData, source, mainFrame, reply) -> {
                     if (mainFrame && trusted(source)) receiveExport(messageData.getData());
                 });
@@ -118,24 +138,39 @@ public class MainActivity extends ComponentActivity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return false;
-                if (trusted(request.getUrl())) return false;
+                String matchedOrigin = trustedOriginFor(request.getUrl());
+                if (matchedOrigin != null) {
+                    saveActiveOrigin(matchedOrigin);
+                    return false;
+                }
                 openExternal(request.getUrl());
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                pageError = false;
                 if (!saving) cleanupExport();
                 progress.setVisibility(View.VISIBLE);
             }
             @Override public void onPageFinished(WebView view, String url) {
                 progress.setVisibility(View.GONE);
-                if (trusted(Uri.parse(url)) && downloadScript != null) view.evaluateJavascript(downloadScript, null);
+                String matchedOrigin = url != null ? trustedOriginFor(Uri.parse(url)) : null;
+                if (matchedOrigin != null) {
+                    if (!pageError) saveActiveOrigin(matchedOrigin);
+                    if (downloadScript != null) view.evaluateJavascript(downloadScript, null);
+                }
                 CookieManager.getInstance().flush();
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showConnectionError();
+                if (request.isForMainFrame()) {
+                    pageError = true;
+                    showConnectionError();
+                }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-                if (request.isForMainFrame() && response.getStatusCode() >= 400) showConnectionError();
+                if (request.isForMainFrame() && response.getStatusCode() >= 400) {
+                    pageError = true;
+                    showConnectionError();
+                }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -180,12 +215,54 @@ public class MainActivity extends ComponentActivity {
                 toast("下载已开始");
             } catch (Exception e) { toast("下载失败，请重试"); }
         });
-        if (state == null || web.restoreState(state) == null) web.loadUrl(BuildConfig.WEB_ORIGIN + "/app");
+        if (state == null || web.restoreState(state) == null) web.loadUrl(activeOrigin() + "/app");
+    }
+
+    private Set<String> trustedOrigins() {
+        Set<String> origins = new LinkedHashSet<>();
+        if (!BuildConfig.DIRECT_WEB_ORIGIN.isEmpty()) origins.add(BuildConfig.DIRECT_WEB_ORIGIN);
+        if (!BuildConfig.WEB_ORIGIN.isEmpty()) origins.add(BuildConfig.WEB_ORIGIN);
+        return origins;
+    }
+
+    private String trustedOriginFor(Uri uri) {
+        if (uri == null || !"https".equals(uri.getScheme())) return null;
+        String host = uri.getHost();
+        int port = uri.getPort();
+        if (host == null || (port != -1 && port != 443)) return null;
+        for (String candidate : trustedOrigins()) {
+            Uri origin = Uri.parse(candidate);
+            if (origin.getHost() != null && origin.getHost().equalsIgnoreCase(host)) return candidate;
+        }
+        return null;
     }
 
     private boolean trusted(Uri uri) {
-        Uri origin = Uri.parse(BuildConfig.WEB_ORIGIN);
-        return "https".equals(uri.getScheme()) && origin.getHost() != null && origin.getHost().equals(uri.getHost()) && (uri.getPort() == -1 || uri.getPort() == 443);
+        return trustedOriginFor(uri) != null;
+    }
+
+    private String defaultOrigin() {
+        return !BuildConfig.DIRECT_WEB_ORIGIN.isEmpty() ? BuildConfig.DIRECT_WEB_ORIGIN : BuildConfig.WEB_ORIGIN;
+    }
+
+    private String activeOrigin() {
+        String saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_ACTIVE_ORIGIN, null);
+        return saved != null && trustedOrigins().contains(saved) ? saved : defaultOrigin();
+    }
+
+    private void saveActiveOrigin(String origin) {
+        if (origin != null && trustedOrigins().contains(origin)) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(PREF_ACTIVE_ORIGIN, origin).apply();
+        }
+    }
+
+    private String alternateOrigin() {
+        String current = web != null && web.getUrl() != null ? trustedOriginFor(Uri.parse(web.getUrl())) : null;
+        if (current == null) current = activeOrigin();
+        for (String candidate : trustedOrigins()) {
+            if (!candidate.equals(current)) return candidate;
+        }
+        return current;
     }
     private void openExternal(Uri uri) {
         String scheme = uri.getScheme();

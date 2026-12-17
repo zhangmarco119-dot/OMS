@@ -130,7 +130,7 @@ export function LoginPage() {
           </button>
         </div>
       </form>
-      <NetworkRouteSwitcher className="mt-4" variant="card" />
+      <NetworkRouteSwitcher className="mt-4" variant="compact" />
       <p className="mt-4 text-xs font-medium text-slate-500">{systemVersion}</p>
       <a className="ui-interactive mt-3 inline-flex min-h-11 items-center gap-2 rounded-full border border-brand-200/80 bg-white/90 px-4 text-sm font-semibold text-brand-700 shadow-card hover:bg-brand-50" download href={`/downloads/storehub-${currentRelease.environment}.apk`}>
         <Download aria-hidden="true" className="h-4 w-4" />

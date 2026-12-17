@@ -20,6 +20,8 @@ describe('networkRoutes environment isolation and runtime backend resolution', (
       'https://storehub-prod.43-163-113-19.sslip.io',
       'https://oms-store-management.pages.dev',
     ]);
+    expect(devRoutes.map((route) => route.label)).toEqual(['线路一', '线路二']);
+    expect(prodRoutes.map((route) => route.label)).toEqual(['线路一', '线路二']);
     expect(devRoutes[0].recommended).toBe(true);
     expect(prodRoutes[0].recommended).toBe(true);
   });

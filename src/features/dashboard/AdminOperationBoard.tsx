@@ -21,7 +21,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { IconButton } from '../../components/ui/Actions';
-import { NetworkRouteSwitcher } from '../../components/network/NetworkRouteSwitcher';
 import { FeedbackBanner, SkeletonCard, StatusBadge } from '../../components/ui/Feedback';
 import { SegmentedControl } from '../../components/ui/FormField';
 import { MetricCard, SectionCard, SectionHeader } from '../../components/ui/Surface';
@@ -395,10 +394,7 @@ export function AdminOperationBoard() {
                 ) : null}
               </div>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">运营概览</h1>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <p className="text-xs font-medium text-slate-500 sm:text-sm">{formatChinaDateLabel(today)}</p>
-                <NetworkRouteSwitcher isAuthenticated variant="pill" />
-              </div>
+              <p className="mt-1 text-xs font-medium text-slate-500 sm:text-sm">{formatChinaDateLabel(today)}</p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <IconButton aria-label="刷新运营概览" disabled={refreshing} onClick={() => void handleManualRefresh()}>

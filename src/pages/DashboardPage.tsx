@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { IconButton } from '../components/ui/Actions';
-import { NetworkRouteSwitcher } from '../components/network/NetworkRouteSwitcher';
 import { FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { MetricCard, SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
@@ -225,7 +224,6 @@ function StaffDashboard() {
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <StatusBadge tone="success">{roleText}</StatusBadge>
                 <span className="text-sm font-medium text-slate-600">{auth.profile?.display_name ?? auth.user?.email}</span>
-                <NetworkRouteSwitcher isAuthenticated variant="pill" />
               </div>
             </div>
             <IconButton aria-label="退出登录" onClick={() => void auth.signOut()}><LogOut className="h-5 w-5" /></IconButton>

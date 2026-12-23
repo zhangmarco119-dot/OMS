@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   publishV2Tasks: vi.fn(),
   saveTaskTemplate: vi.fn(),
   uploadTaskTemplateReferenceImage: vi.fn(),
+  withdrawV2Task: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({ supabase: {} }));
@@ -49,6 +50,7 @@ vi.mock('../services/v2-tasks.service', async (importOriginal) => {
     loadV2TaskTimeline: mocks.loadTimeline,
     loadV2Tasks: mocks.loadTasks,
     publishV2Tasks: mocks.publishV2Tasks,
+    withdrawV2Task: mocks.withdrawV2Task,
   };
 });
 
@@ -64,6 +66,7 @@ describe('AdminV2TasksPage navigation', () => {
     mocks.loadTemplateDraftImages.mockResolvedValue(null);
     mocks.loadRecipients.mockResolvedValue([]);
     mocks.loadRelatedContent.mockResolvedValue([]);
+    mocks.withdrawV2Task.mockResolvedValue({});
     mocks.loadTaskContent.mockResolvedValue({ name: '任务详情', snapshot: { groups: [], template: { category: 'closing', description: '任务说明' } } });
     mocks.loadScheduleContent.mockResolvedValue({ name: '周期检查', snapshot: { groups: [], template: { category: 'closing', description: '说明' } } });
   });
@@ -365,7 +368,7 @@ describe('AdminV2TasksPage navigation', () => {
     expect(screen.queryByRole('button', { name: /新版芒果碗/ })).not.toBeInTheDocument();
   });
 
-  it('separates completed tasks and provides time, store, category, and search filters', async () => {
+  it('separates published, pending-review, and completed tasks cleanly with filters', async () => {
     const finishedAt = new Date();
     finishedAt.setHours(10, 0, 0, 0);
     mocks.loadCategories.mockResolvedValue([{ code: 'closing', label: '打烊任务' }]);
@@ -398,19 +401,41 @@ describe('AdminV2TasksPage navigation', () => {
         task_no: 'TASK-002',
         updated_at: finishedAt.toISOString(),
       },
+      {
+        assigned_profile_id: null,
+        category: 'closing',
+        due_at: finishedAt.toISOString(),
+        id: 'review-task',
+        name: '等待审核的周期任务',
+        reviewed_at: null,
+        schedule_id: 'schedule-1',
+        status: 'submitted',
+        store_id: 'store-1',
+        submitted_at: finishedAt.toISOString(),
+        task_no: 'TASK-003',
+        updated_at: finishedAt.toISOString(),
+      },
     ]);
 
     render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
 
-    expect(await screen.findByRole('tab', { name: '进行中任务 1' })).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(screen.getByRole('tab', { name: '已完成任务 1' }));
+    expect(await screen.findByRole('tab', { name: '已发布 1' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('仍在进行')).toBeInTheDocument();
+    expect(screen.queryByText('等待审核的周期任务')).not.toBeInTheDocument();
+    expect(screen.queryByText('每日打烊')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '待审核 1' }));
+    expect(screen.getByText('等待审核的周期任务')).toBeInTheDocument();
+    expect(screen.queryByText('仍在进行')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '已完成 1' }));
 
     expect(screen.getByRole('heading', { name: '已完成任务' })).toBeInTheDocument();
     expect(screen.getByText('每日打烊')).toBeInTheDocument();
     expect(screen.queryByText('仍在进行')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('每日打烊'));
     const detailDialog = await screen.findByRole('dialog', { name: '任务详情' });
-    expect(within(detailDialog).getByRole('link', { name: '查看提交记录' })).toHaveAttribute('href', '/app/admin/tasks/completed-task');
+    expect(within(detailDialog).getByRole('link', { name: '提交记录' })).toHaveAttribute('href', '/app/admin/tasks/completed-task');
     fireEvent.click(within(detailDialog).getByRole('button', { name: '关闭任务详情' }));
     expect(screen.getByRole('tab', { name: '选择某日' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '选择某月' })).toHaveAttribute('aria-selected', 'true');
@@ -443,7 +468,7 @@ describe('AdminV2TasksPage navigation', () => {
 
     expect(await screen.findByText('待发布')).toBeInTheDocument();
     expect(screen.getByText('定时发布')).toBeInTheDocument();
-    expect(screen.getByText(/定时发布 2026\/8\/1 18:30:00/)).toBeInTheDocument();
+    expect(screen.getByText(/定时 2026\/8\/1 18:30/)).toBeInTheDocument();
   });
 
   it('shows publication, correction, and overdue states together', async () => {
@@ -471,6 +496,8 @@ describe('AdminV2TasksPage navigation', () => {
     ]);
 
     render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: /本期执行中的周期任务（1）/ }));
 
     expect(await screen.findByText('已发布')).toBeInTheDocument();
     expect(screen.getByText('退回整改')).toBeInTheDocument();
@@ -552,7 +579,9 @@ describe('AdminV2TasksPage navigation', () => {
 
     render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
 
-    expect(await screen.findByText('提交人：员工甲')).toHaveClass('text-xs');
+    fireEvent.click(await screen.findByRole('tab', { name: '待审核 1' }));
+
+    expect(await screen.findByText(/提交人：员工甲/)).toHaveClass('text-xs');
   });
 
   it('keeps the completed-task view and filters when the task list is opened again', async () => {
@@ -573,12 +602,12 @@ describe('AdminV2TasksPage navigation', () => {
     }]);
 
     const first = render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('tab', { name: '已完成任务 1' }));
+    fireEvent.click(await screen.findByRole('tab', { name: '已完成 1' }));
     fireEvent.change(screen.getByLabelText('门店'), { target: { value: 'store-1' } });
     first.unmount();
 
     render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
-    expect(await screen.findByRole('tab', { name: '已完成任务 1' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('tab', { name: '已完成 1' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByLabelText('门店')).toHaveValue('store-1');
   });
 
@@ -796,5 +825,72 @@ describe('AdminV2TasksPage navigation', () => {
     expect(stored.sourceName).toBe('早班设备巡检');
     expect(stored.content.name).toBe('早班设备巡检（副本）');
     expect(stored.storeIds).toEqual(['store-1']);
+  });
+
+  it('withdraws a published single task after confirmation', async () => {
+    mocks.loadTasks.mockResolvedValue([{
+      allow_overdue: false,
+      assigned_profile_id: null,
+      category: 'temporary',
+      due_at: '2026-12-30T14:00:00.000Z',
+      id: 'withdraw-task-1',
+      inventory_category_codes: [],
+      manager_review_enabled: false,
+      name: '误发的专项清理任务',
+      publish_at: '2026-12-23T01:00:00.000Z',
+      publish_notified_at: '2026-12-23T01:00:01.000Z',
+      related_content_title: null,
+      related_notice_id: null,
+      related_sop_id: null,
+      requires_inventory: false,
+      requires_review: true,
+      reviewed_at: null,
+      schedule_id: null,
+      status: 'pending',
+      store_id: 'store-1',
+      submitted_at: null,
+      target_audiences: ['staff', 'manager'],
+      task_no: 'TASK-ERR-1',
+      template_id: 'template-1',
+      updated_at: '2026-12-23T01:00:00.000Z',
+    }]);
+
+    render(<MemoryRouter><AdminV2TasksPage /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: '撤销' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: '撤销已发布任务' });
+    expect(confirmDialog).toHaveTextContent('误发的专项清理任务');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认撤销' }));
+
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.withdrawV2Task).toHaveBeenCalledWith(expect.anything(), 'withdraw-task-1');
+    expect(await screen.findByText('任务已撤销，员工端将无法继续查看或提交。')).toBeInTheDocument();
+  });
+
+  it('returns to the task management page when confirming the publish success dialog', async () => {
+    mocks.loadTemplates.mockResolvedValue([{
+      id: 'template-1',
+      name: '日常巡检',
+      status: 'published',
+      storeIds: ['store-1'],
+    }]);
+    mocks.publishV2Tasks.mockResolvedValue([]);
+
+    render(
+      <MemoryRouter initialEntries={['/app/admin/tasks/publish']}>
+        <Routes>
+          <Route element={<div data-testid="task-list-route">回到任务管理</div>} path="/app/admin/tasks" />
+          <Route element={<AdminV2TaskPublishPage />} path="/app/admin/tasks/publish" />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(await screen.findByLabelText('任务模板'), { target: { value: 'template-1' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
+
+    const feedback = await screen.findByRole('dialog', { name: '发布成功' });
+    fireEvent.click(within(feedback).getByRole('button', { name: '返回任务管理' }));
+
+    expect(await screen.findByTestId('task-list-route')).toBeInTheDocument();
   });
 });

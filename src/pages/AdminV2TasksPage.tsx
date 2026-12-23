@@ -1,9 +1,10 @@
-import { BookOpenCheck, CalendarClock, ChevronRight, ClipboardCheck, ClipboardList, Copy, Eye, Megaphone, PauseCircle, Pencil, Rocket, Search, ShieldCheck, Store, Undo2, Users, X } from 'lucide-react';
+import { BookOpenCheck, CalendarClock, ChevronDown, ChevronRight, ChevronUp, ClipboardCheck, ClipboardList, Copy, Eye, Megaphone, PauseCircle, Pencil, Rocket, Search, ShieldCheck, Store, Undo2, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
 import { PageShell } from '../components/layout/PageShell';
+import { ConfirmDialog } from '../components/ui/Actions';
 import { ErrorState, FeedbackBanner, LoadingState } from '../components/ui/Feedback';
 import { SegmentedControl } from '../components/ui/FormField';
 import { clearAiFollowUpTaskDraft, readAiFollowUpTaskDraft } from '../features/ai-review/aiReviewDrafts';
@@ -28,6 +29,8 @@ import {
 import { isV2TaskOverdue, v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
 import { useTaskDeadlineClock } from '../features/v2-tasks/useTaskDeadlineClock';
 import { supabase } from '../lib/supabase';
+import { useBusinessBack } from '../lib/useBusinessBack';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import { createUuid } from '../lib/uuid';
 import { PRODUCT_CATEGORIES, productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
@@ -62,6 +65,7 @@ import {
   updateV2TaskContent,
   updateV2TaskRecipients,
   updateV2TaskScheduleAll,
+  withdrawV2Task,
   withdrawV2TaskSchedule,
   type TaskAudience,
   type V2TaskRecipient,
@@ -85,6 +89,11 @@ const localDateValue = (value: Date | string = new Date()) => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 const completedAt = (task: V2TaskListRow) => task.reviewed_at ?? task.submitted_at ?? task.updated_at;
+const formatCompactDateTime = (iso: string) => {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
 const isWaitingForScheduledPublication = (task: V2TaskListRow) => task.publish_notified_at === null;
 const toDatetimeLocalValue = (iso: string) => {
   const date = new Date(iso);
@@ -214,6 +223,7 @@ const compatibleRelatedContent = (
 export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: boolean }) {
   const auth = useAuth();
   const navigate = useNavigate();
+  const businessBack = useBusinessBack(publisherOnly ? '/app/admin/tasks' : '/app/workbench');
   const deadlineNow = useTaskDeadlineClock();
   const [templates, setTemplates] = useState<TaskTemplateListItem[]>([]);
   const [categories, setCategories] = useState<TaskCategoryRow[]>([]);
@@ -271,6 +281,8 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
   const [previewDraft, setPreviewDraft] = useState<TaskTemplateDraft | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [returnAfterFeedback, setReturnAfterFeedback] = useState(false);
+  const [withdrawConfirmTask, setWithdrawConfirmTask] = useState<V2TaskListRow | null>(null);
   const [loadWarning, setLoadWarning] = useState<string | null>(null);
   const [templateLoadStatus, setTemplateLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [taskLoadStatus, setTaskLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -278,7 +290,11 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
   const [busy, setBusy] = useState(false);
   const loadRequestIdRef = useRef(0);
   const [aiFollowUpDraft, setAiFollowUpDraft] = useState(() => publisherOnly ? readAiFollowUpTaskDraft() : null);
-  const [taskView, setTaskView] = useRememberedPageState<'active' | 'completed'>('task-view', 'active');
+  const [rawTaskView, setTaskView] = useRememberedPageState<'published' | 'review' | 'completed'>('task-view-v2', 'published');
+  const taskView = rawTaskView === 'review' || rawTaskView === 'completed' ? rawTaskView : 'published';
+  const [rawPublishedFilter, setPublishedFilter] = useRememberedPageState<'all' | 'single' | 'recurring'>('published-filter', 'all');
+  const publishedFilter = rawPublishedFilter === 'single' || rawPublishedFilter === 'recurring' ? rawPublishedFilter : 'all';
+  const [showRecurringInstances, setShowRecurringInstances] = useState(false);
   const [completedPeriod, setCompletedPeriod] = useRememberedPageState<ArrivalPeriodValue>('completed-period', {
     ...createDefaultArrivalPeriod(localDateValue()),
     mode: 'month',
@@ -420,10 +436,25 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
       (source.target_audiences ?? ['staff', 'manager']) as TaskAudience[],
     );
   }, [editingRelatedContentType, editingSchedule, editingTask, relatedContentOptions]);
-  const activeTasks = useMemo(
-    () => tasks.filter((task) => !['approved', 'cancelled'].includes(task.status)),
+  const publishedSingleTasks = useMemo(
+    () => tasks.filter((task) => !task.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status)),
     [tasks],
   );
+  const activeRecurringInstances = useMemo(
+    () => tasks.filter((task) => Boolean(task.schedule_id) && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status)),
+    [tasks],
+  );
+  const recurringInstancesNeedAttention = useMemo(
+    () => activeRecurringInstances.filter((task) => ['rejected', 'overdue'].includes(task.status) || (!isWaitingForScheduledPublication(task) && isV2TaskOverdue(task, deadlineNow))).length,
+    [activeRecurringInstances, deadlineNow],
+  );
+  const awaitingReviewTasks = useMemo(
+    () => tasks
+      .filter((task) => ['submitted', 'resubmitted'].includes(task.status))
+      .sort((left, right) => new Date(right.submitted_at ?? right.updated_at).getTime() - new Date(left.submitted_at ?? left.updated_at).getTime()),
+    [tasks],
+  );
+  const publishedCount = publishedSingleTasks.length + schedules.length;
   const completedTasks = useMemo(
     () => tasks.filter((task) => task.status === 'approved')
       .sort((left, right) => new Date(completedAt(right)).getTime() - new Date(completedAt(left)).getTime()),
@@ -588,12 +619,13 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
         clearAiFollowUpTaskDraft();
         setAiFollowUpDraft(null);
       }
+      if (publisherOnly) setReturnAfterFeedback(true);
       setMessage(creationMode === 'single'
         ? singlePublishMode === 'scheduled' ? `单次任务已设为 ${effectivePublishAt.toLocaleString('zh-CN')} 发布。` : '单次任务已发布。'
         : publishImmediately ? '周期任务已创建，并已立即发布首条任务。' : '周期任务已创建，将在首次设定的发布时间自动发布。');
       window.dispatchEvent(new Event('storehub:todos-changed'));
       await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : '任务发布失败'); }
+    } catch (error) { setReturnAfterFeedback(false); setMessage(error instanceof Error ? error.message : '任务发布失败'); }
     finally { setBusy(false); }
   };
 
@@ -768,7 +800,27 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
   };
   const withdraw = async (row: V2TaskScheduleRow) => {
     if (!supabase || !window.confirm('撤回后会取消当前未完成任务并停止以后自动发布，且不能继续恢复。确认撤回这个周期任务吗？')) return;
-    setBusy(true); try { await withdrawV2TaskSchedule(supabase, row.id); window.dispatchEvent(new Event('storehub:todos-changed')); setMessage('周期任务已撤回，后续不会再自动发布。'); await load(); } catch (error) { setMessage(error instanceof Error ? error.message : '撤回失败'); } finally { setBusy(false); }
+    setBusy(true); try { await withdrawV2TaskSchedule(supabase, row.id); if (inspectingSchedule?.id === row.id) { setInspectingSchedule(null); setInspectingScheduleContent(null); } window.dispatchEvent(new Event('storehub:todos-changed')); setMessage('周期任务已撤回，后续不会再自动发布。'); await load(); } catch (error) { setMessage(error instanceof Error ? error.message : '撤回失败'); } finally { setBusy(false); }
+  };
+  const confirmWithdrawTask = async () => {
+    if (!supabase || !withdrawConfirmTask) return;
+    const target = withdrawConfirmTask;
+    setWithdrawConfirmTask(null);
+    setBusy(true);
+    try {
+      await withdrawV2Task(supabase, target.id);
+      if (inspectingTask?.id === target.id) {
+        setInspectingTask(null);
+        setInspectingTaskContent(null);
+      }
+      window.dispatchEvent(new Event('storehub:todos-changed'));
+      setMessage('任务已撤销，员工端将无法继续查看或提交。');
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '任务撤销失败');
+    } finally {
+      setBusy(false);
+    }
   };
   const startScheduleEdit = async (row: V2TaskScheduleRow) => {
     if (!supabase) return;
@@ -859,6 +911,41 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
     if (supabase && pendingReferencePaths.length) void deleteV2TaskReferenceImages(supabase, pendingReferencePaths).catch(() => undefined);
     setPendingReferencePaths([]);
   };
+
+  useOverlayBackGuard(Boolean(inspectingTask), () => {
+    setInspectingTask(null);
+    setInspectingTaskContent(null);
+  });
+  useOverlayBackGuard(Boolean(inspectingSchedule), () => {
+    setInspectingSchedule(null);
+    setInspectingScheduleContent(null);
+  });
+  useOverlayBackGuard(Boolean(editingTask && contentDraft), () => {
+    cleanupCancelledAssets();
+    setEditingTask(null);
+    setContentDraft(null);
+    setEditingRelatedContentType('none');
+    setEditingRelatedContentId('');
+  });
+  useOverlayBackGuard(Boolean(editingSchedule), () => {
+    cleanupCancelledAssets();
+    setEditingSchedule(null);
+    setContentDraft(null);
+    setEditingRelatedContentType('none');
+    setEditingRelatedContentId('');
+  });
+  useOverlayBackGuard(Boolean(editingSchedule && scheduleContentEditorOpen && contentDraft), () => {
+    setScheduleContentEditorOpen(false);
+  });
+  useOverlayBackGuard(Boolean(publisherOnly && duplicateDraft && duplicateContent && duplicateContentEditorOpen), () => {
+    setDuplicateContentEditorOpen(false);
+  });
+  useOverlayBackGuard(Boolean(previewDraft), () => {
+    setPreviewDraft(null);
+  });
+  useOverlayBackGuard(Boolean(withdrawConfirmTask), () => {
+    setWithdrawConfirmTask(null);
+  });
   const cleanupSavedAssets = async (nextDraft: TaskContentDraft) => {
     if (!supabase) return;
     const retained = new Set(taskContentReferencePaths(nextDraft));
@@ -939,6 +1026,78 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
     [duplicateContent],
   );
 
+  const renderTaskCard = (task: V2TaskListRow, options: { showTypeBadge?: boolean } = {}) => {
+    const waitingForPublication = isWaitingForScheduledPublication(task);
+    const overdue = !waitingForPublication && isV2TaskOverdue(task, deadlineNow);
+    const submitterName = task.submitted_by ? recipients.find((recipient) => recipient.id === task.submitted_by)?.display_name ?? '已提交账号' : '';
+    const timeline = taskTimeline.filter((event) => event.task_id === task.id);
+    const canInlineEdit = !task.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status);
+    const canWithdraw = !['approved', 'cancelled'].includes(task.status);
+    const awaitingReview = ['submitted', 'resubmitted'].includes(task.status);
+    const storeName = auth.availableStores.find((store) => store.id === task.store_id)?.name ?? '';
+    const recipientLabel = task.assigned_profile_id ? recipients.find((item) => item.id === task.assigned_profile_id)?.display_name ?? '指定人员' : '门店全体';
+    const timeLabel = task.status === 'approved'
+      ? `完成 ${formatCompactDateTime(completedAt(task))}`
+      : waitingForPublication
+        ? `定时 ${formatCompactDateTime(task.publish_at)} · 截止 ${formatCompactDateTime(task.due_at)}`
+        : `截止 ${formatCompactDateTime(task.due_at)}`;
+    return <article className="ui-card cursor-pointer px-3 py-2.5 transition hover:border-brand-300 hover:shadow-sm" key={task.id} onClick={(event) => {
+      if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+      void openTaskDetail(task);
+    }}>
+      <div className="flex items-start justify-between gap-2">
+        <b className="min-w-0 flex-1 truncate text-sm font-bold text-slate-900">{task.name}</b>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+          {options.showTypeBadge ? (
+            <span className={`rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${task.schedule_id ? 'border-violet-200 bg-violet-50 text-violet-700' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+              {task.schedule_id ? '周期' : '单次'}
+            </span>
+          ) : null}
+          {waitingForPublication ? (
+            <>
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">待发布</span>
+              <span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-800">定时发布</span>
+            </>
+          ) : (
+            <>
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">已发布</span>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${v2TaskStatusClass[task.status]}`}>
+                {task.status === 'resubmitted' ? '已重新提交 · 待审核' : v2TaskStatusLabel[task.status]}
+              </span>
+              {overdue && task.status !== 'overdue' ? (
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+      <p className="mt-1 text-xs leading-5 text-slate-500">
+        {task.task_no} · {storeName} · {recipientLabel} · {timeLabel}{submitterName && awaitingReview ? ` · 提交人：${submitterName}` : ''}
+      </p>
+      {awaitingReview || task.status === 'rejected' ? <TaskSubmissionTimeline events={timeline} fallbackSubmittedAt={task.submitted_at} /> : null}
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+        <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-brand-700">详情<ChevronRight className="h-3.5 w-3.5" /></span>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {canInlineEdit ? (
+            <button className="ui-button-secondary ui-button-compact px-2.5 text-xs" disabled={busy} onClick={(event) => { event.stopPropagation(); void startTaskEdit(task); }} type="button">
+              <Pencil className="h-3.5 w-3.5" />编辑
+            </button>
+          ) : null}
+          {awaitingReview ? (
+            <Link className="ui-button-primary ui-button-compact px-2.5 text-xs" onClick={(event) => event.stopPropagation()} to={`/app/admin/tasks/${task.id}`}>
+              <ClipboardCheck className="h-3.5 w-3.5" />审批
+            </Link>
+          ) : null}
+          {canWithdraw ? (
+            <button className="ui-button-secondary ui-button-compact border-red-200 px-2.5 text-xs text-red-700 hover:bg-red-50" disabled={busy} onClick={(event) => { event.stopPropagation(); setWithdrawConfirmTask(task); }} type="button">
+              <Undo2 className="h-3.5 w-3.5" />撤销
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </article>;
+  };
+
   return <PageShell eyebrow="门店运营系统 · 管理员" title={isDuplicatePublish ? '复制任务并发布' : publisherOnly ? '任务发布' : '任务管理'} backTo={publisherOnly ? '/app/admin/tasks' : '/app/workbench'}>
     {!publisherOnly ? <section className="grid grid-cols-2 gap-2"><Link className="flex min-h-12 items-center justify-center rounded-lg bg-brand-600 px-3 text-center font-bold text-white" to="/app/admin/task-templates">管理任务模板</Link><Link className="flex min-h-12 items-center justify-center rounded-lg bg-brand-600 px-3 text-center font-bold text-white" to="/app/admin/tasks/publish">任务发布</Link></section> : null}
     {loadWarning ? <FeedbackBanner title="部分内容未加载" tone="danger"><p>{loadWarning}</p><button className="ui-button-secondary mt-2 min-h-9 px-3 text-xs" onClick={() => void load()} type="button">重新加载</button></FeedbackBanner> : null}
@@ -997,65 +1156,152 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
     </section> : null}
 
     {!publisherOnly ? <>
-      <SegmentedControl className="grid-cols-2" items={[
-        { active: taskView === 'active', label: `进行中任务 ${activeTasks.length}`, onClick: () => setTaskView('active') },
-        { active: taskView === 'completed', label: `已完成任务 ${completedTasks.length}`, onClick: () => setTaskView('completed') },
+      <SegmentedControl className="grid-cols-3" items={[
+        { active: taskView === 'published', label: `已发布 ${publishedCount}`, onClick: () => setTaskView('published') },
+        { active: taskView === 'review', label: `待审核 ${awaitingReviewTasks.length}`, onClick: () => setTaskView('review') },
+        { active: taskView === 'completed', label: `已完成 ${completedTasks.length}`, onClick: () => setTaskView('completed') },
       ]} />
 
-      {taskView === 'active' ? <section className="space-y-3"><h2 className="font-bold">周期任务</h2>{schedules.length ? schedules.map((row) => <article className="ui-card cursor-pointer p-4 transition hover:border-brand-300 hover:shadow-md" key={row.id} onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
-        void openScheduleDetail(row);
-      }}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><b>{row.content_name ?? templates.find((item) => item.id === row.template_id)?.name ?? '已归档模板的周期任务'}</b><p className="mt-1 text-sm text-slate-600">{auth.availableStores.find((store) => store.id === row.store_id)?.name}{row.assigned_profile_id ? ` · ${recipients.find((item) => item.id === row.assigned_profile_id)?.display_name ?? '指定人员'}` : ' · 门店全体'}</p><p className="mt-1 text-xs leading-5 text-slate-500">{scheduleText(row)}<br />下次发布：{new Date(row.next_due_at).toLocaleString('zh-CN')}</p></div><div className="flex shrink-0 flex-wrap justify-end gap-1.5"><span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-bold text-violet-800">定时发布</span><span className={`rounded-full px-2 py-1 text-xs font-bold ${row.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{row.is_active ? '运行中' : '已暂停'}</span></div></div><div className="mt-2.5 flex items-center justify-end text-xs font-semibold text-brand-700"><span>点击查看任务详情</span><ChevronRight className="h-3.5 w-3.5" /></div><div className="mt-2.5 grid grid-cols-3 gap-2"><button className="ui-button-secondary px-2" disabled={busy} onClick={() => void startScheduleEdit(row)} type="button"><Pencil className="h-4 w-4" />编辑</button><button className="ui-button-secondary border-red-200 px-2 text-red-700" disabled={busy} onClick={() => void withdraw(row)} type="button"><Undo2 className="h-4 w-4" />撤回周期</button>{row.is_active ? <button className="ui-button-secondary px-2" disabled={busy} onClick={() => void pause(row)} type="button"><PauseCircle className="h-4 w-4" />暂停</button> : <button className="ui-button-primary px-2" disabled={busy} onClick={() => void resume(row)} type="button">继续</button>}</div></article>) : scheduleLoadStatus === 'loading' ? <LoadingState label="正在加载周期任务" /> : scheduleLoadStatus === 'error' ? <ErrorState message="周期任务暂时无法读取，任务清单不受影响。" onRetry={() => void load()} /> : <p className="ui-card p-4 text-sm text-slate-500">暂无周期任务计划。</p>}</section> : null}
+      {taskView === 'published' ? <>
+        <div aria-label="已发布任务筛选" className="flex flex-wrap items-center gap-1.5" role="group">
+          {([
+            ['all', `全部 ${publishedCount}`],
+            ['single', `单次任务 ${publishedSingleTasks.length}`],
+            ['recurring', `周期任务 ${schedules.length}`],
+          ] as const).map(([value, label]) => (
+            <button
+              className={`ui-button-compact rounded-full border px-3 text-xs font-bold transition ${
+                publishedFilter === value
+                  ? 'border-brand-600 bg-brand-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-brand-200 hover:text-brand-700'
+              }`}
+              key={value}
+              onClick={() => setPublishedFilter(value)}
+              type="button"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-      {taskView === 'completed' ? <section className="ui-card p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div><h2 className="font-bold">已完成任务筛选</h2><p className="mt-0.5 text-xs text-slate-500">共 {completedTasks.length} 条，当前显示 {filteredCompletedTasks.length} 条</p></div>
-          <button className="shrink-0 text-sm font-bold text-brand-700" onClick={() => {
-            setCompletedPeriod({ ...createDefaultArrivalPeriod(localDateValue()), mode: 'month' });
-            setCompletedStoreId('');
-            setCompletedCategory('');
-            setCompletedSearch('');
-          }} type="button">重置</button>
-        </div>
-        <div className="mt-3">
-          <ArrivalPeriodFilter compact onChange={setCompletedPeriod} value={completedPeriod} />
-        </div>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <label className="text-xs font-semibold text-slate-600">门店<select className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedStoreId(event.target.value)} value={completedStoreId}><option value="">全部门店</option>{auth.availableStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>
-          <label className="text-xs font-semibold text-slate-600">任务分类<select className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedCategory(event.target.value)} value={completedCategory}><option value="">全部分类</option>{completedCategoryOptions.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</select></label>
-        </div>
-        <label className="mt-2 block text-xs font-semibold text-slate-600">搜索任务<input className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedSearch(event.target.value)} placeholder="任务名称、编号或人员" type="search" value={completedSearch} /></label>
-      </section> : null}
-
-      <section className="space-y-3">
-        <h2 className="font-bold">{taskView === 'active' ? '任务清单' : '已完成任务'}</h2>
-        {(taskView === 'active' ? activeTasks : filteredCompletedTasks).map((task) => {
-          const waitingForPublication = isWaitingForScheduledPublication(task);
-          const overdue = !waitingForPublication && isV2TaskOverdue(task, deadlineNow);
-          const submitterName = task.submitted_by ? recipients.find((recipient) => recipient.id === task.submitted_by)?.display_name ?? '已提交账号' : '';
-          const timeline = taskTimeline.filter((event) => event.task_id === task.id);
-          const canInlineEdit = !task.schedule_id && ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status);
-          const awaitingReview = ['submitted', 'resubmitted'].includes(task.status);
-          return <article className="ui-card cursor-pointer p-4 transition hover:border-brand-300 hover:shadow-md" key={task.id} onClick={(event) => {
-            if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
-            void openTaskDetail(task);
-          }}>
-            <div className="flex items-start justify-between gap-3">
-              <b>{task.name}</b>
-              <div className="flex max-w-[62%] flex-wrap justify-end gap-1.5">
-                {waitingForPublication ? <><span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900">待发布</span><span className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-800">定时发布</span></> : <><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">已发布</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass[task.status]}`}>{task.status === 'resubmitted' ? '已重新提交 · 待审核' : v2TaskStatusLabel[task.status]}</span>{overdue && task.status !== 'overdue' ? <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${v2TaskStatusClass.overdue}`}>{v2TaskStatusLabel.overdue}</span> : null}</>}
-              </div>
+        {publishedFilter !== 'recurring' ? (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-sm font-bold text-slate-900">单次任务</h2>
+              <span className="text-xs font-semibold text-slate-500">{publishedSingleTasks.length} 条</span>
             </div>
-            <p className="mt-2 text-sm text-slate-500">{task.task_no} · {auth.availableStores.find((store) => store.id === task.store_id)?.name}{task.assigned_profile_id ? ` · ${recipients.find((item) => item.id === task.assigned_profile_id)?.display_name ?? '指定人员'}` : ' · 门店全体'} · {task.status === 'approved' ? `完成 ${new Date(completedAt(task)).toLocaleString('zh-CN')}` : waitingForPublication ? `定时发布 ${new Date(task.publish_at).toLocaleString('zh-CN')} · 截止 ${new Date(task.due_at).toLocaleString('zh-CN')}` : `截止 ${new Date(task.due_at).toLocaleString('zh-CN')}`}{task.schedule_id ? ' · 周期任务' : ''}</p>
-            {submitterName && awaitingReview ? <p className="mt-1 text-xs text-slate-500">提交人：{submitterName}</p> : null}
-            <TaskSubmissionTimeline events={timeline} fallbackSubmittedAt={task.submitted_at} />
-            <div className="mt-2.5 flex items-center justify-end text-xs font-semibold text-brand-700"><span>点击查看任务详情</span><ChevronRight className="h-3.5 w-3.5" /></div>
-            {canInlineEdit ? <button className="ui-button-secondary mt-2.5 w-full" disabled={busy} onClick={(event) => { event.stopPropagation(); void startTaskEdit(task); }} type="button"><Pencil className="h-4 w-4" />编辑完整任务</button> : null}
-            {awaitingReview ? <Link className="ui-button-primary mt-2.5 w-full" onClick={(event) => event.stopPropagation()} to={`/app/admin/tasks/${task.id}`}><ClipboardCheck className="h-4 w-4" />进入审批</Link> : null}
-          </article>;
-        })}
-        {(taskView === 'active' ? activeTasks : filteredCompletedTasks).length === 0 ? taskLoadStatus === 'loading' ? <LoadingState label="正在加载任务清单" /> : taskLoadStatus === 'error' ? <ErrorState message="任务清单暂时无法读取，周期任务不受影响。" onRetry={() => void load()} /> : <p className="ui-card p-4 text-sm text-slate-500">{taskView === 'active' ? '当前没有进行中的任务。' : '当前筛选条件下没有已完成任务。'}</p> : null}
-      </section>
+            {publishedSingleTasks.length ? (
+              publishedSingleTasks.map((task) => renderTaskCard(task))
+            ) : taskLoadStatus === 'loading' ? (
+              <LoadingState label="正在加载单次任务" />
+            ) : taskLoadStatus === 'error' ? (
+              <ErrorState message="任务清单暂时无法读取，周期任务不受影响。" onRetry={() => void load()} />
+            ) : (
+              <p className="ui-card px-3.5 py-3 text-xs text-slate-500">当前没有已发布的单次任务。</p>
+            )}
+          </section>
+        ) : null}
+
+        {publishedFilter !== 'single' ? (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-sm font-bold text-slate-900">周期任务</h2>
+              <span className="text-xs font-semibold text-slate-500">{schedules.length} 条规则</span>
+            </div>
+            {schedules.length ? schedules.map((row) => <article className="ui-card cursor-pointer px-3 py-2.5 transition hover:border-brand-300 hover:shadow-sm" key={row.id} onClick={(event) => {
+              if ((event.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+              void openScheduleDetail(row);
+            }}>
+              <div className="flex items-start justify-between gap-2">
+                <b className="min-w-0 flex-1 truncate text-sm font-bold text-slate-900">{row.content_name ?? templates.find((item) => item.id === row.template_id)?.name ?? '已归档模板的周期任务'}</b>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-800">定时</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${row.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{row.is_active ? '运行中' : '已暂停'}</span>
+                </div>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                {auth.availableStores.find((store) => store.id === row.store_id)?.name}{row.assigned_profile_id ? ` · ${recipients.find((item) => item.id === row.assigned_profile_id)?.display_name ?? '指定人员'}` : ' · 门店全体'} · 下次 {formatCompactDateTime(row.next_due_at)}
+              </p>
+              <p className="mt-0.5 text-[11px] leading-4 text-slate-400">{scheduleText(row)}</p>
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-brand-700">详情<ChevronRight className="h-3.5 w-3.5" /></span>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <button className="ui-button-secondary ui-button-compact px-2.5 text-xs" disabled={busy} onClick={() => void startScheduleEdit(row)} type="button"><Pencil className="h-3.5 w-3.5" />编辑</button>
+                  {row.is_active ? <button className="ui-button-secondary ui-button-compact px-2.5 text-xs" disabled={busy} onClick={() => void pause(row)} type="button"><PauseCircle className="h-3.5 w-3.5" />暂停</button> : <button className="ui-button-primary ui-button-compact px-2.5 text-xs" disabled={busy} onClick={() => void resume(row)} type="button">继续</button>}
+                  <button className="ui-button-secondary ui-button-compact border-red-200 px-2.5 text-xs text-red-700 hover:bg-red-50" disabled={busy} onClick={() => void withdraw(row)} type="button"><Undo2 className="h-3.5 w-3.5" />撤回周期</button>
+                </div>
+              </div>
+            </article>) : scheduleLoadStatus === 'loading' ? <LoadingState label="正在加载周期任务" /> : scheduleLoadStatus === 'error' ? <ErrorState message="周期任务暂时无法读取，任务清单不受影响。" onRetry={() => void load()} /> : <p className="ui-card px-3.5 py-3 text-xs text-slate-500">暂无周期任务规则。</p>}
+
+            {activeRecurringInstances.length > 0 ? (
+              <div className="space-y-2 pt-1">
+                <button
+                  className="ui-button-compact flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                  onClick={() => setShowRecurringInstances((current) => !current)}
+                  type="button"
+                >
+                  <span className="flex items-center gap-1.5">
+                    本期执行中的周期任务（{activeRecurringInstances.length}）
+                    {recurringInstancesNeedAttention > 0 ? (
+                      <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                        含待整改/逾期 {recurringInstancesNeedAttention}
+                      </span>
+                    ) : null}
+                  </span>
+                  {showRecurringInstances ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+                </button>
+                {showRecurringInstances ? activeRecurringInstances.map((task) => renderTaskCard(task, { showTypeBadge: true })) : null}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+      </> : null}
+
+      {taskView === 'review' ? (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-sm font-bold text-slate-900">待审核任务</h2>
+            <span className="text-xs font-semibold text-slate-500">{awaitingReviewTasks.length} 条</span>
+          </div>
+          {awaitingReviewTasks.length ? (
+            awaitingReviewTasks.map((task) => renderTaskCard(task, { showTypeBadge: true }))
+          ) : taskLoadStatus === 'loading' ? (
+            <LoadingState label="正在加载待审核任务" />
+          ) : taskLoadStatus === 'error' ? (
+            <ErrorState message="待审核任务暂时无法读取。" onRetry={() => void load()} />
+          ) : (
+            <p className="ui-card px-3.5 py-4 text-center text-xs text-slate-500">当前没有等待审核的任务。</p>
+          )}
+        </section>
+      ) : null}
+
+      {taskView === 'completed' ? <>
+        <section className="ui-card p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div><h2 className="text-sm font-bold text-slate-900">已完成任务筛选</h2><p className="mt-0.5 text-xs text-slate-500">共 {completedTasks.length} 条，当前显示 {filteredCompletedTasks.length} 条</p></div>
+            <button className="ui-button-compact shrink-0 text-xs font-bold text-brand-700" onClick={() => {
+              setCompletedPeriod({ ...createDefaultArrivalPeriod(localDateValue()), mode: 'month' });
+              setCompletedStoreId('');
+              setCompletedCategory('');
+              setCompletedSearch('');
+            }} type="button">重置</button>
+          </div>
+          <div className="mt-2.5">
+            <ArrivalPeriodFilter compact onChange={setCompletedPeriod} value={completedPeriod} />
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-xs font-semibold text-slate-600">门店<select className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedStoreId(event.target.value)} value={completedStoreId}><option value="">全部门店</option>{auth.availableStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">任务分类<select className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedCategory(event.target.value)} value={completedCategory}><option value="">全部分类</option>{completedCategoryOptions.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</select></label>
+          </div>
+          <label className="mt-2 block text-xs font-semibold text-slate-600">搜索任务<input className="ui-input mt-0.5 min-h-9 py-1 text-sm" onChange={(event) => setCompletedSearch(event.target.value)} placeholder="任务名称、编号或人员" type="search" value={completedSearch} /></label>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-sm font-bold text-slate-900">已完成任务</h2>
+          {filteredCompletedTasks.map((task) => renderTaskCard(task, { showTypeBadge: true }))}
+          {filteredCompletedTasks.length === 0 ? taskLoadStatus === 'loading' ? <LoadingState label="正在加载已完成任务" /> : taskLoadStatus === 'error' ? <ErrorState message="任务清单暂时无法读取，周期任务不受影响。" onRetry={() => void load()} /> : <p className="ui-card px-3.5 py-4 text-center text-xs text-slate-500">当前筛选条件下没有已完成任务。</p> : null}
+        </section>
+      </> : null}
     </> : null}
 
     {inspectingTask ? (() => {
@@ -1176,17 +1422,28 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
         </div>
 
         <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
-          <div className={`mx-auto grid max-w-3xl gap-2 ${canInlineEdit ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-end gap-2">
+            {!['approved', 'cancelled'].includes(inspectingTask.status) ? (
+              <button
+                className="ui-button-secondary flex-1 border-red-200 px-2 text-xs text-red-700 hover:bg-red-50 sm:text-sm"
+                disabled={busy}
+                onClick={() => setWithdrawConfirmTask(inspectingTask)}
+                type="button"
+              >
+                <Undo2 className="h-4 w-4" />
+                撤销任务
+              </button>
+            ) : null}
             <Link
-              className="ui-button-secondary px-2 text-xs sm:text-sm"
+              className="ui-button-secondary flex-1 px-2 text-xs sm:text-sm"
               to={`/app/admin/tasks/${inspectingTask.id}`}
             >
               <ClipboardCheck className="h-4 w-4" />
-              {awaitingReview ? '进入审批' : '查看提交记录'}
+              {awaitingReview ? '进入审批' : '提交记录'}
             </Link>
             {canInlineEdit ? (
               <button
-                className="ui-button-secondary px-2 text-xs sm:text-sm"
+                className="ui-button-secondary flex-1 px-2 text-xs sm:text-sm"
                 disabled={busy}
                 onClick={() => {
                   const target = inspectingTask;
@@ -1197,11 +1454,11 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
                 type="button"
               >
                 <Pencil className="h-4 w-4" />
-                编辑完整任务
+                编辑
               </button>
             ) : null}
             <button
-              className="ui-button-primary px-2 text-xs sm:text-sm"
+              className="ui-button-primary flex-1 px-2 text-xs sm:text-sm"
               disabled={busy || inspectingTaskLoading}
               onClick={() => void duplicateTask(inspectingTask, inspectingTaskContent)}
               type="button"
@@ -1297,9 +1554,18 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
       </div>
 
       <div className="safe-bottom fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200 bg-white/95 px-3 pt-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
-        <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">
+        <div className="mx-auto grid max-w-3xl grid-cols-3 gap-2">
           <button
-            className="ui-button-secondary"
+            className="ui-button-secondary border-red-200 px-2 text-xs text-red-700 hover:bg-red-50 sm:text-sm"
+            disabled={busy}
+            onClick={() => void withdraw(inspectingSchedule)}
+            type="button"
+          >
+            <Undo2 className="h-4 w-4" />
+            撤回周期
+          </button>
+          <button
+            className="ui-button-secondary px-2 text-xs sm:text-sm"
             disabled={busy}
             onClick={() => {
               const target = inspectingSchedule;
@@ -1310,10 +1576,10 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
             type="button"
           >
             <Pencil className="h-4 w-4" />
-            编辑周期任务
+            编辑
           </button>
           <button
-            className="ui-button-primary"
+            className="ui-button-primary px-2 text-xs sm:text-sm"
             disabled={busy || inspectingScheduleLoading}
             onClick={() => void duplicateSchedule(inspectingSchedule, inspectingScheduleContent)}
             type="button"
@@ -1360,7 +1626,31 @@ export function AdminV2TasksPage({ publisherOnly = false }: { publisherOnly?: bo
     </div>} busy={busy} categories={categories} draft={contentDraft} dueAt={editingDue} managerReviewEnabled={fields.managerReviewEnabled} onCancel={() => { cleanupCancelledAssets(); setEditingTask(null); setContentDraft(null); setEditingRelatedContentType('none'); setEditingRelatedContentId(''); }} onChange={setContentDraft} onDueAtChange={setEditingDue} onManagerReviewEnabledChange={(enabled) => setFields((current) => ({ ...current, managerReviewEnabled: enabled }))} onRemoveReferenceImage={removeReferenceImage} onSave={() => void saveTaskContent()} onUploadReferenceImage={uploadReferenceImage} /> : null}
     {editingSchedule && scheduleContentEditorOpen && contentDraft ? <TaskContentEditor busy={busy} categories={categories} draft={contentDraft} onCancel={() => setScheduleContentEditorOpen(false)} onChange={setContentDraft} onRemoveReferenceImage={removeReferenceImage} onSave={() => { const issue = validateTaskContent(contentDraft); if (issue) setMessage(issue); else setScheduleContentEditorOpen(false); }} onUploadReferenceImage={uploadReferenceImage} title="编辑周期任务完整内容" /> : null}
     {previewDraft ? <TaskExecutionPreview draft={previewDraft} dueLabel={(() => { const value = creationMode === 'single' ? new Date(due) : acceptanceDueAt(new Date(fields.nextPublishAt), fields); return Number.isNaN(value.getTime()) ? '尚未设置' : value.toLocaleString('zh-CN'); })()} inventoryCategoryCodes={inventoryCategoryCodes} inventoryLinkEnabled={inventoryLinkEnabled} onClose={() => setPreviewDraft(null)} relatedContent={relatedContentType === 'none' ? null : (() => { const content = compatibleRelatedContentOptions.find((item) => item.id === relatedContentId); return content ? { title: content.title, type: content.type } : null; })()} /> : null}
-    <ActionFeedbackDialog message={message ?? ''} onClose={() => setMessage(null)} open={Boolean(message)} title="操作提示" tone={message?.includes('失败') || message?.includes('必须') || message?.includes('请选择') || message?.includes('不适用') || message?.includes('无权') || message?.includes('denied') ? 'warning' : 'success'} />
+    <ConfirmDialog
+      confirmLabel="确认撤销"
+      danger
+      onCancel={() => setWithdrawConfirmTask(null)}
+      onConfirm={() => void confirmWithdrawTask()}
+      open={Boolean(withdrawConfirmTask)}
+      title="撤销已发布任务"
+    >
+      <p>
+        确认撤销任务「<b>{withdrawConfirmTask?.name ?? ''}</b>」吗？撤销后员工端将无法继续查看或提交该任务，已保存的记录仍保留在后台。
+      </p>
+    </ConfirmDialog>
+    <ActionFeedbackDialog
+      buttonLabel={returnAfterFeedback ? '返回任务管理' : '我知道了'}
+      message={message ?? ''}
+      onClose={() => {
+        const shouldReturn = returnAfterFeedback;
+        setMessage(null);
+        setReturnAfterFeedback(false);
+        if (shouldReturn) businessBack();
+      }}
+      open={Boolean(message)}
+      title={returnAfterFeedback ? '发布成功' : '操作提示'}
+      tone={message?.includes('失败') || message?.includes('必须') || message?.includes('请选择') || message?.includes('不适用') || message?.includes('无权') || message?.includes('denied') ? 'warning' : 'success'}
+    />
   </PageShell>;
 }
 

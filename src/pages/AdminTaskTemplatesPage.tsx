@@ -25,6 +25,7 @@ import { TaskStructurePreview } from '../features/v2-tasks/TaskStructurePreview'
 import { cloneTemplateDraftForCopy, templateDraftToPreviewGroups } from '../features/v2-tasks/taskDuplicateDraft';
 import { useAuth } from '../features/auth/AuthContext';
 import { supabase } from '../lib/supabase';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import {
   archiveTaskTemplate,
@@ -124,6 +125,22 @@ export function AdminTaskTemplatesPage() {
   const inspectingRequestIdRef = useRef(0);
   const draftRef = useRef<TaskTemplateDraft | null>(null);
   const draftStorageKey = auth.profile ? `storehub:v2-task-template-draft:${auth.profile.id}` : null;
+
+  useOverlayBackGuard(Boolean(inspectingTemplate), () => {
+    setInspectingTemplate(null);
+    setInspectingDraft(null);
+  });
+  useOverlayBackGuard(Boolean(employeePreviewDraft), () => setEmployeePreviewDraft(null));
+  useOverlayBackGuard(Boolean(draft), () => {
+    setDraft(null);
+    setMessage(null);
+  });
+  useOverlayBackGuard(Boolean(renamingTemplate), () => {
+    setRenamingTemplate(null);
+    setRenameValue('');
+    setMessage(null);
+  });
+  useOverlayBackGuard(categoryManagerOpen, () => setCategoryManagerOpen(false));
 
   const refresh = useCallback(async () => {
     if (!supabase) { setStatus('error'); setMessage('需要配置 Supabase 才能管理任务模板。'); return; }

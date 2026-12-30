@@ -26,7 +26,7 @@ describe('AppMenuPage administrator workbench', () => {
     expect(screen.getByRole('link', { name: /员工管理/ })).toHaveAttribute('href', '/app/admin/users');
     expect(screen.getByRole('link', { name: /考勤管理/ })).toHaveAttribute('href', '/app/admin/attendance');
     expect(screen.getByRole('link', { name: /薪资管理/ })).toHaveAttribute('href', '/app/admin/payroll');
-    expect(screen.getByRole('link', { name: /AI 质检试点/ })).toHaveAttribute('href', '/app/admin/ai-review');
+    expect(screen.getByRole('link', { name: /AI 盘点分析/ })).toHaveAttribute('href', '/app/admin/ai-review');
     expect(screen.queryByText('公告与 SOP')).not.toBeInTheDocument();
     expect(screen.queryByText('到货记录')).not.toBeInTheDocument();
   });
@@ -36,13 +36,13 @@ describe('AppMenuPage administrator workbench', () => {
 
     render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AppMenuPage /></MemoryRouter>);
 
-    expect(screen.getByRole('link', { name: /AI 质检试点/ })).toHaveAttribute('href', '/app/admin/ai-review');
+    expect(screen.getByRole('link', { name: /AI 盘点分析/ })).toHaveAttribute('href', '/app/admin/ai-review');
   });
 
   it('keeps the administrator entry visible when analysis is disabled', () => {
     vi.mocked(useAiPilotSettings).mockReturnValue({ error: null, loading: false, reload: vi.fn(), settings: { adminApplyEnabled: false, adminVisible: false, autoRunEnabled: false, globalEnabled: false, pilotStores: [], workflowFlags: {} } });
     render(<MemoryRouter><AppMenuPage /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: /AI 质检试点/ })).toHaveAttribute('href', '/app/admin/ai-review');
+    expect(screen.getByRole('link', { name: /AI 盘点分析/ })).toHaveAttribute('href', '/app/admin/ai-review');
     expect(useAiPilotSettings).not.toHaveBeenCalled();
   });
 
@@ -53,7 +53,7 @@ describe('AppMenuPage administrator workbench', () => {
     expect(screen.getByRole('link', { name: /我的薪资/ })).toHaveAttribute('href', '/app/payroll');
     expect(screen.getByRole('link', { name: /自主延时工作登记/ })).toHaveAttribute('href', '/app/overtime');
     expect(screen.queryByRole('link', { name: /考勤管理/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /AI 质检试点/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /AI 盘点分析/ })).not.toBeInTheDocument();
   });
 
   it('shows product registration only to Xizhimen store staff and managers', () => {
@@ -65,7 +65,7 @@ describe('AppMenuPage administrator workbench', () => {
   it('keeps the AI pilot invisible to store managers', () => {
     vi.mocked(useAuth).mockReturnValue({ profile: { role: 'manager' } } as ReturnType<typeof useAuth>);
     render(<MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}><AppMenuPage /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: /AI 质检试点/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /AI 盘点分析/ })).not.toBeInTheDocument();
   });
 
   it('gives administrators an operation-log entry', () => {

@@ -1,15 +1,19 @@
 import { Archive, ArrowLeft, ArrowRight, Ban, CheckCircle2, ChevronDown, ChevronUp, Clock3, FileDown, ListChecks, PackagePlus, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
 import { canManageV1ProductsFromTask } from '../features/access/roleCapabilities';
 import { useAuth } from '../features/auth/AuthContext';
+import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
+import { useInventoryPeriodInsights, type InventoryItemInsight } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { supabase } from '../lib/supabase';
-import { asProductSnapshot, type TaskItemRow } from '../features/tasks/taskCalculations';
+import { asProductSnapshot, normalizeQuantityInput, type TaskItemRow } from '../features/tasks/taskCalculations';
 import { useTaskSession } from '../features/tasks/useTaskSession';
 import { useBusinessBack } from '../lib/useBusinessBack';
 import type { InventoryTemplate } from '../features/tasks/taskService';
+import { formatCompactArrivalText } from '../services/inventory-analytics.service';
 import type { TaskType } from '../types/domain';
 import { PRODUCT_CATEGORIES, productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
 
@@ -123,6 +127,25 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
   const [productPermissions, setProductPermissions] = useState({ discontinued: false, incorrect: false, new: false });
   const [scopeBusy, setScopeBusy] = useState(false);
   const [showInventoryScope, setShowInventoryScope] = useState(false);
+  const [showItemInsightModal, setShowItemInsightModal] = useState(false);
+  const liveQuantityOverrides = useMemo<Record<string, number | null> | undefined>(() => {
+    if (mode !== 'inventory' || !task.currentItem) return undefined;
+    try {
+      const parsed = normalizeQuantityInput(task.quantityInput);
+      return { [task.currentItem.id]: parsed };
+    } catch {
+      return undefined;
+    }
+  }, [mode, task.currentItem, task.quantityInput]);
+  const inventoryInsights = useInventoryPeriodInsights({
+    enabled: mode === 'inventory' && Boolean(task.sessionData?.task.store_id),
+    items: task.items,
+    liveQuantityOverrides,
+    referenceAt: task.sessionData?.task.submitted_at ?? null,
+    storeId: task.sessionData?.task.store_id ?? auth.store?.id ?? null,
+    taskId: task.sessionData?.task.id ?? null,
+  });
+  const currentInsight = task.currentItem ? (inventoryInsights.insightsByItemId[task.currentItem.id] ?? null) : null;
   const isManager = canManageV1ProductsFromTask(auth.profile?.role);
   const canCorrectProduct = productPermissions.incorrect;
   const canRequestProductDeletion = productPermissions.discontinued;
@@ -437,7 +460,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
             <div className={`grid lg:grid-cols-[230px_1fr_230px] ${compact ? 'gap-2.5' : 'gap-4'}`}>
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.processedLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} items={task.processedItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={task.processedItems} onSelect={task.goToIndex} sourceItems={task.items} />
               </aside>
 
               <section className={`rounded-2xl bg-white shadow-sm ${compact ? 'p-3.5' : 'p-5'}`}>
@@ -452,7 +475,21 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
                 <div className={`${compact ? 'mt-2 min-h-20' : 'mt-6 min-h-36'} text-center`}>
                   <h2 className={`${compact ? 'text-2xl' : 'text-3xl'} font-bold leading-tight text-slate-900`}>{snapshot?.name ?? '暂无货品'}</h2>
-                  <p className={`${compact ? 'mt-1.5 text-sm' : 'mt-3 text-base'} text-slate-500`}>{snapshot?.spec || '无规格'}</p>
+                  <p className={`${compact ? 'mt-1 text-sm' : 'mt-2 text-base'} text-slate-500`}>{snapshot?.spec || '无规格'}</p>
+                  {mode === 'inventory' && currentInsight ? (
+                    <button
+                      className="mt-1 inline-flex max-w-full items-center gap-1.5 rounded-full bg-slate-100/90 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums transition hover:bg-brand-50 hover:text-brand-800"
+                      onClick={() => setShowItemInsightModal(true)}
+                      type="button"
+                    >
+                      <span className="truncate">
+                        上期 {currentInsight.stats.prevCount ? (currentInsight.stats.prevCount.converted ? formatCompactQty(currentInsight.stats.prevCount.convertedQuantity) : `${formatCompactQty(currentInsight.stats.prevCount.rawQuantity)}${currentInsight.stats.prevCount.rawUnit}`) : '首次'}
+                        {' · '}到货 {formatCompactArrivalText(currentInsight.stats)}
+                        {' · '}消耗 {formatCompactQty(currentInsight.stats.estimatedConsumption)}
+                        {currentInsight.stats.estimatedDaysLeft !== null ? ` · 余${formatCompactQty(currentInsight.stats.estimatedDaysLeft, 1)}天` : ''}
+                      </span>
+                    </button>
+                  ) : null}
                   {task.currentItem?.status === 'no_order_needed' ? (
                     <span className="mt-4 inline-flex rounded-full bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-600">已标记无需订货</span>
                   ) : null}
@@ -597,7 +634,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.pendingLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} items={task.pendingItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={task.pendingItems} onSelect={task.goToIndex} sourceItems={task.items} />
               </aside>
             </div>
           </>
@@ -606,6 +643,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
       <TaskDrawer
         currentId={task.currentItem?.id}
+        insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined}
         items={task.processedItems}
         onClose={() => setShowProcessedDrawer(false)}
         onSelect={task.goToIndex}
@@ -615,6 +653,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
       />
       <TaskDrawer
         currentId={task.currentItem?.id}
+        insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined}
         items={task.pendingItems}
         onClose={() => setShowPendingDrawer(false)}
         onSelect={task.goToIndex}
@@ -622,6 +661,18 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
         sourceItems={task.items}
         title={`${text.pendingLabel}列表`}
       />
+      {mode === 'inventory' ? (
+        <InventoryItemDetailModal
+          insight={currentInsight}
+          isAdmin={false}
+          onClose={() => setShowItemInsightModal(false)}
+          open={showItemInsightModal && Boolean(currentInsight)}
+          settings={inventoryInsights.settings}
+          staffNote={task.currentItem?.staff_note}
+          storeId={task.sessionData?.task.store_id ?? auth.store?.id ?? ''}
+          taskId={task.sessionData?.task.id ?? null}
+        />
+      ) : null}
 
       {showInventoryImport ? (
         <div className="ui-dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="inventory-import-title">
@@ -797,6 +848,7 @@ function SummaryStat({ label, value }: { label: string; value: number }) {
 
 interface TaskDrawerProps {
   currentId?: string;
+  insightsByItemId?: Record<string, InventoryItemInsight>;
   items: TaskItemRow[];
   onClose: () => void;
   onSelect: (index: number) => void;
@@ -805,7 +857,7 @@ interface TaskDrawerProps {
   title: string;
 }
 
-function TaskDrawer({ currentId, items, onClose, onSelect, open, sourceItems, title }: TaskDrawerProps) {
+function TaskDrawer({ currentId, insightsByItemId, items, onClose, onSelect, open, sourceItems, title }: TaskDrawerProps) {
   if (!open) {
     return null;
   }
@@ -822,7 +874,7 @@ function TaskDrawer({ currentId, items, onClose, onSelect, open, sourceItems, ti
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
-        <ItemList currentId={currentId} items={items} onClose={onClose} onSelect={onSelect} sourceItems={sourceItems} />
+        <ItemList currentId={currentId} insightsByItemId={insightsByItemId} items={items} onClose={onClose} onSelect={onSelect} sourceItems={sourceItems} />
       </div>
     </div>
   );
@@ -830,13 +882,14 @@ function TaskDrawer({ currentId, items, onClose, onSelect, open, sourceItems, ti
 
 interface ItemListProps {
   currentId?: string;
+  insightsByItemId?: Record<string, InventoryItemInsight>;
   items: TaskItemRow[];
   onClose?: () => void;
   onSelect: (index: number) => void;
   sourceItems: TaskItemRow[];
 }
 
-function ItemList({ currentId, items, onClose, onSelect, sourceItems }: ItemListProps) {
+function ItemList({ currentId, insightsByItemId, items, onClose, onSelect, sourceItems }: ItemListProps) {
   if (items.length === 0) {
     return <p className="mt-3 text-sm leading-6 text-slate-600">暂无货品。</p>;
   }
@@ -847,6 +900,7 @@ function ItemList({ currentId, items, onClose, onSelect, sourceItems }: ItemList
         const snapshot = asProductSnapshot(item.product_snapshot);
         const originalIndex = sourceItems.findIndex((source) => source.id === item.id);
         const statusLabel = item.status === 'no_order_needed' ? '无需订货' : item.quantity === null ? snapshot.spec : `${item.quantity} ${snapshot.count_unit}`;
+        const stats = insightsByItemId?.[item.id]?.stats;
         return (
           <button
             className={[
@@ -866,7 +920,16 @@ function ItemList({ currentId, items, onClose, onSelect, sourceItems }: ItemList
                 <span className="shrink-0 rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700">申请删除</span>
               ) : null}
             </span>
-            <span className="mt-1 block text-slate-500">{statusLabel}</span>
+            <span className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
+              <span className="truncate">{statusLabel}</span>
+              {stats ? (
+                <span className="shrink-0 text-[11px] text-slate-400">
+                  上{stats.prevCount ? formatCompactQty(stats.prevCount.converted ? stats.prevCount.convertedQuantity : stats.prevCount.rawQuantity) : '—'}
+                  {' 进'}{formatCompactArrivalText(stats)}
+                  {' 耗'}{formatCompactQty(stats.estimatedConsumption)}
+                </span>
+              ) : null}
+            </span>
           </button>
         );
       })}

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.51.0';
 
 import { DeepSeekClient } from './deepseek-client.ts';
+import { handleAnalyzeInventoryItem, handleCalibrateInventoryRules } from './inventory-ai.ts';
 import { executeReview, classifyReviewFailure, retryAt } from './review-runner.ts';
 import {
   assertExactObjectKeys,
@@ -227,7 +228,10 @@ export const createAiReviewHandler = (dependencies: HandlerDependencies) => asyn
 
   let payload: Record<string, unknown>;
   try {
-    payload = assertExactObjectKeys(await readJson(request), ['action', 'storeId', 'workflow', 'entityId', 'runId', 'structured', 'limit']);
+    payload = assertExactObjectKeys(await readJson(request), [
+      'action', 'storeId', 'workflow', 'entityId', 'runId', 'structured', 'limit',
+      'taskId', 'productId', 'productName', 'itemContext', 'messages', 'force', 'inventoryTaskId',
+    ]);
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : 'Invalid request.' }, 400);
   }
@@ -242,13 +246,31 @@ export const createAiReviewHandler = (dependencies: HandlerDependencies) => asyn
         : await processJobs(dependencies, Number(payload.limit) || 5));
     }
 
-    const { userClient } = await requireAdmin(request, dependencies);
+    const { actorId, userClient } = await requireAdmin(request, dependencies);
     if (action === 'list-models') {
       assertExactObjectKeys(payload, ['action']);
-      const settings = await rpcData<{ auto_run_enabled?: boolean }>(userClient.rpc('admin_get_ai_settings'), 'Unable to load AI settings.');
-      if (settings.auto_run_enabled !== true) return json({ models: [], disabled: true });
       const models = await listProviderModels(dependencies);
       return json({ models });
+    }
+    if (action === 'analyze-inventory-item') {
+      assertExactObjectKeys(payload, ['action', 'storeId', 'taskId', 'productId', 'productName', 'itemContext', 'messages']);
+      const result = await handleAnalyzeInventoryItem({
+        client: await dependencies.deepSeekClient(),
+        payload,
+        userClient,
+      });
+      return json(result);
+    }
+    if (action === 'calibrate-inventory-rules') {
+      assertExactObjectKeys(payload, ['action', 'storeId', 'force', 'inventoryTaskId']);
+      const result = await handleCalibrateInventoryRules({
+        actorId,
+        clientFactory: dependencies.deepSeekClient,
+        payload,
+        serviceClient: dependencies.serviceClient,
+        userClient,
+      });
+      return json(result);
     }
     if (action === 'ensure') {
       assertExactObjectKeys(payload, ['action', 'storeId', 'workflow', 'entityId']);

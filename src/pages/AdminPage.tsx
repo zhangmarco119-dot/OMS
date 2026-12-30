@@ -45,9 +45,6 @@ import { useAuth } from '../features/auth/AuthContext';
 import { useRememberedPageState } from '../lib/useRememberedPageState';
 import { DEFAULT_PRODUCT_CATEGORY, PRODUCT_CATEGORIES, productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
 import { saveProductCorrectionTaskDraft } from '../features/admin/productCorrectionTask';
-import { ProductAiDraftCheck } from '../features/ai-review/ProductAiDraftCheck';
-import { isAiWorkflowEnabledForStore } from '../features/ai-review/pilot';
-import { useAiPilotSettings } from '../features/ai-review/useAiPilotSettings';
 import type { Json } from '../types/database';
 
 export type AdminSection = 'products' | 'users';
@@ -84,15 +81,6 @@ const productToDraft = (product: ProductRow): ProductDraft => ({
   store_id: product.store_id,
 });
 
-const productDraftChanged = (product: ProductRow, draft: ProductDraft) => (
-  draft.category_code !== product.category_code
-  || draft.count_unit !== product.count_unit
-  || draft.name !== product.name
-  || draft.product_code !== (product.product_code ?? '')
-  || draft.sort_order !== product.sort_order
-  || draft.spec !== product.spec
-);
-
 const asRecord = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const directProductPatch = (value: unknown, modifiedValue?: Json): Partial<ProductDraft> => {
   const raw = asRecord(value);
@@ -114,7 +102,6 @@ export function AdminPage({ section }: { section: AdminSection }) {
   const navigate = useNavigate();
   const location = useLocation();
   const auth = useAuth();
-  const aiPilot = useAiPilotSettings();
   const [productTab, setProductTab] = useRememberedPageState<ProductTab>('product-tab', 'catalog');
   const [employeeManagementTab, setEmployeeManagementTab] = useRememberedPageState<EmployeeManagementTab>('employee-management-tab', 'accounts');
   const [users, setUsers] = useState<AdminUserRow[]>([]);
@@ -615,7 +602,6 @@ export function AdminPage({ section }: { section: AdminSection }) {
   const visibleArchivedProducts = archivedProducts.filter(matchesProductSearch);
   const visibleProductCount = productTab === 'archived' ? visibleArchivedProducts.length : visibleActiveProducts.length;
   const currentProductCount = productTab === 'archived' ? archivedProducts.length : activeProducts.length;
-  const aiPilotEnabled = isAiWorkflowEnabledForStore(aiPilot.settings, selectedStoreId, 'product', true);
 
   return (
     <PageShell eyebrow="门店运营系统 · 管理员" title={section === 'products' ? '货品管理' : '员工管理'} backTo="/app/workbench">
@@ -673,15 +659,6 @@ export function AdminPage({ section }: { section: AdminSection }) {
           <div className="rounded-lg bg-white p-3 shadow-sm">
             <h2 className="mb-2 text-base font-bold text-slate-900">新增货品</h2>
             <ProductDraftForm draft={newProduct} onChange={setNewProduct} />
-            <ProductAiDraftCheck
-              autoRunEnabled={Boolean(aiPilot.settings?.autoRunEnabled)}
-              draft={newProduct}
-              enabled={aiPilotEnabled}
-              onApply={(patch) => setNewProduct((current) => ({ ...current, ...patch }))}
-              onSkipAndSave={() => void saveNewProduct()}
-              onUseExistingProduct={(productId) => locateExistingProduct(productId, { cancelNewDraft: true, sourceWorkflow: 'product' })}
-              storeId={selectedStoreId}
-            />
             <button className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg bg-brand-600 px-3 text-sm font-bold text-white" onClick={() => void saveNewProduct()} type="button">
               <PackagePlus className="h-4 w-4" aria-hidden="true" />
               创建货品
@@ -698,16 +675,6 @@ export function AdminPage({ section }: { section: AdminSection }) {
                 <ProductDraftForm
                   draft={productDrafts[product.id] ?? productToDraft(product)}
                   onChange={(draft) => setProductDrafts((current) => ({ ...current, [product.id]: draft }))}
-                />
-                <ProductAiDraftCheck
-                  autoRunEnabled={Boolean(aiPilot.settings?.autoRunEnabled)}
-                  draft={productDrafts[product.id] ?? productToDraft(product)}
-                  enabled={aiPilotEnabled && productDraftChanged(product, productDrafts[product.id] ?? productToDraft(product))}
-                  onApply={(patch) => setProductDrafts((current) => ({ ...current, [product.id]: { ...(current[product.id] ?? productToDraft(product)), ...patch } }))}
-                  onSkipAndSave={() => void saveProduct(product.id)}
-                  onUseExistingProduct={(productId) => locateExistingProduct(productId, { sourceWorkflow: 'product' })}
-                  productId={product.id}
-                  storeId={selectedStoreId}
                 />
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <button className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-bold text-slate-800" onClick={() => void saveProduct(product.id)} type="button">

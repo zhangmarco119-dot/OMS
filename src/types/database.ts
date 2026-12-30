@@ -1646,6 +1646,19 @@ export type Database = {
         };
         Returns: Json;
       };
+      get_inventory_view_order: {
+        Args: {
+          p_store_id: string;
+        };
+        Returns: string[];
+      };
+      save_inventory_view_order: {
+        Args: {
+          p_ordered_keys: string[];
+          p_store_id: string;
+        };
+        Returns: string[];
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

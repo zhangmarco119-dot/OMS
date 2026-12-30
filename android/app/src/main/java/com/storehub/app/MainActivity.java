@@ -10,8 +10,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -136,6 +140,10 @@ public class MainActivity extends ComponentActivity {
             WebViewCompat.addWebMessageListener(web, "StoreHubRoute", trustedOrigins(),
                 (view, messageData, source, mainFrame, reply) -> {
                     if (mainFrame && trusted(source)) receiveRouteSwitch(messageData.getData());
+                });
+            WebViewCompat.addWebMessageListener(web, "StoreHubHaptics", trustedOrigins(),
+                (view, messageData, source, mainFrame, reply) -> {
+                    if (mainFrame && trusted(source)) triggerNativeHaptic(messageData.getData());
                 });
         } else {
             new AlertDialog.Builder(this).setMessage("请更新 Android System WebView，以支持 APP 文件导出。").setPositiveButton("知道了", null).show();
@@ -305,6 +313,30 @@ public class MainActivity extends ComponentActivity {
                 web.loadUrl(resolvedUrl);
             });
         } catch (Exception ignored) { }
+    }
+
+    private void triggerNativeHaptic(String kind) {
+        runOnUiThread(() -> {
+            try {
+                if (web != null) {
+                    web.setHapticFeedbackEnabled(true);
+                    web.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                }
+                Vibrator vibrator = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    VibratorManager manager = (VibratorManager) getSystemService(VIBRATOR_MANAGER_SERVICE);
+                    if (manager != null) vibrator = manager.getDefaultVibrator();
+                } else {
+                    @SuppressWarnings("deprecation")
+                    Vibrator legacy = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                    vibrator = legacy;
+                }
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    long durationMs = "tick".equals(kind) ? 15L : 35L;
+                    vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE));
+                }
+            } catch (Exception ignored) { }
+        });
     }
     private void openExternal(Uri uri) {
         String scheme = uri.getScheme();

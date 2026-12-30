@@ -7,8 +7,11 @@ import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialo
 import { ConfirmDialog, MobileActionBar } from '../components/ui/Actions';
 import { FeedbackBanner, LoadingState } from '../components/ui/Feedback';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
+import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
+import { useLongPressReorder } from '../features/inventory-analytics/useLongPressReorder';
 import { TaskImagePreview } from '../features/v2-tasks/TaskImagePreview';
 import { TaskReferenceImagePreview } from '../features/v2-tasks/TaskReferenceImagePreview';
 import { v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
@@ -66,6 +69,37 @@ export function AdminV2TaskReviewPage() {
     referenceAt: linkedInventory?.submitted_at ?? null,
     storeId: detail?.task.store_id ?? null,
     taskId: linkedInventory?.id ?? null,
+  });
+
+  const inventoryViewOrder = useInventoryViewOrder(
+    detail?.task.store_id,
+    Boolean(detail?.task.requires_inventory && linkedInventory),
+  );
+
+  const visibleLinkedInventoryItems = useMemo(() => {
+    const ordered = applyInventoryViewOrder(linkedInventory?.items ?? [], inventoryViewOrder.orderedKeys);
+    if (!onlyAnomalies) return ordered;
+    return ordered.filter((inventoryItem) => {
+      const diag = inventoryInsights.insightsByItemId[inventoryItem.id]?.diagnosis;
+      return diag ? diag.severity !== 'normal' : false;
+    });
+  }, [inventoryInsights.insightsByItemId, inventoryViewOrder.orderedKeys, linkedInventory?.items, onlyAnomalies]);
+
+  const linkedInventoryIds = useMemo(
+    () => visibleLinkedInventoryItems.map((item) => item.id),
+    [visibleLinkedInventoryItems],
+  );
+  const linkedInventoryOrderKeys = useMemo(
+    () => visibleLinkedInventoryItems.map(inventoryItemOrderKey),
+    [visibleLinkedInventoryItems],
+  );
+
+  const linkedInventoryReorder = useLongPressReorder({
+    enabled: Boolean(linkedInventory && !inventorySelectionMode && visibleLinkedInventoryItems.length > 1),
+    itemIds: linkedInventoryIds,
+    onReorder: (fromIndex, toIndex) => {
+      inventoryViewOrder.reorderVisibleKeys(linkedInventoryOrderKeys, fromIndex, toIndex);
+    },
   });
 
   const load = useCallback(async () => {
@@ -206,9 +240,11 @@ export function AdminV2TaskReviewPage() {
             <p className="mt-1 text-xs leading-5 text-slate-500">
               {inventorySelectionMode
                 ? '勾选数量有误、需要员工重新点货的条目；未驳回条目自动通过。'
-                : linkedInventory
-                  ? `请核对各货品数量${inventoryInsights.summary.periodDays !== null ? ` · 周期约${formatCompactQty(inventoryInsights.summary.periodDays, 1)}天` : ''} · 点击条目看详情与分析`
-                  : '员工尚未提交关联点货单。'}
+                : linkedInventoryReorder.isDragging
+                  ? '上下拖动调整次序，松手即保存为默认查看顺序'
+                  : linkedInventory
+                    ? `长按拖动调序${inventoryInsights.summary.periodDays !== null ? ` · 周期约${formatCompactQty(inventoryInsights.summary.periodDays, 1)}天` : ''} · 点击条目看详情`
+                    : '员工尚未提交关联点货单。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -225,11 +261,7 @@ export function AdminV2TaskReviewPage() {
           </div>
         </div>
         {isReviewable && linkedInventory && !inventorySelectionMode ? <button className="ui-button-secondary mt-3 w-full" onClick={() => setInventorySelectionMode(true)} type="button">选择需要重新点货的货品</button> : null}
-        {!linkedInventory ? <FeedbackBanner className="mt-3" title="点货单尚未提交" tone="warning">员工提交关联点货单后，才可以逐项审核点货数量。</FeedbackBanner> : <div className="mt-3 space-y-2">{linkedInventory.items.filter((inventoryItem) => {
-          if (!onlyAnomalies) return true;
-          const diag = inventoryInsights.insightsByItemId[inventoryItem.id]?.diagnosis;
-          return diag ? diag.severity !== 'normal' : false;
-        }).map((inventoryItem) => {
+        {!linkedInventory ? <FeedbackBanner className="mt-3" title="点货单尚未提交" tone="warning">员工提交关联点货单后，才可以逐项审核点货数量。</FeedbackBanner> : <div className="mt-3 space-y-2" style={{ WebkitTouchCallout: 'none' }}>{visibleLinkedInventoryItems.map((inventoryItem, visibleIndex) => {
           const product = asProductSnapshot(inventoryItem.product_snapshot);
           const selected = selectedInventoryIds.includes(inventoryItem.id);
           const rejected = rejectedInventoryIds.includes(inventoryItem.id);
@@ -237,6 +269,10 @@ export function AdminV2TaskReviewPage() {
           const stats = insight?.stats;
           const diag = insight?.diagnosis;
           const showAlert = isAdmin && inventoryInsights.settings.anomaly_alerts_enabled && diag && diag.severity !== 'normal';
+          const dragHandle = linkedInventoryReorder.getItemProps(inventoryItem.id, visibleIndex);
+          const floatingClass = dragHandle.isDragging
+            ? 'shadow-[0_14px_30px_-8px_rgba(15,23,42,0.24),0_4px_12px_-4px_rgba(15,23,42,0.12)] ring-2 ring-brand-500/75 bg-white'
+            : '';
           const cardTone = rejected
             ? 'border-red-300 bg-red-50'
             : selected
@@ -246,51 +282,54 @@ export function AdminV2TaskReviewPage() {
                 : showAlert && diag.severity === 'warning'
                   ? 'border-amber-300 bg-amber-50/75 hover:border-amber-400'
                   : 'border-slate-200 bg-white hover:border-slate-300';
-          return <article className={`flex items-start gap-2.5 rounded-xl border p-3 transition ${inventorySelectionMode ? 'cursor-pointer select-none' : insight ? 'cursor-pointer' : ''} ${cardTone}`} key={inventoryItem.id} onClick={(event) => {
-            if ((event.target as HTMLElement).closest('input, button, a')) return;
-            if (inventorySelectionMode) {
-              setSelectedInventoryIds((current) => current.includes(inventoryItem.id) ? current.filter((id) => id !== inventoryItem.id) : [...current, inventoryItem.id]);
-            } else if (insight) {
-              setSelectedInsightItemId(inventoryItem.id);
-            }
-          }}>
-            {isReviewable && inventorySelectionMode ? <input aria-label={`选择重新点货：${product.name}`} checked={selected} className="mt-1 h-5 w-5" onChange={() => setSelectedInventoryIds((current) => current.includes(inventoryItem.id) ? current.filter((id) => id !== inventoryItem.id) : [...current, inventoryItem.id])} type="checkbox" /> : null}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="flex min-w-0 items-baseline gap-1.5">
-                  <b className="truncate text-sm text-slate-900">{product.name}</b>
-                  <span className="truncate text-xs text-slate-400">{product.spec || '无规格'}</span>
-                </div>
-                <span className="shrink-0 text-right tabular-nums">
-                  <b className="text-base text-brand-800">{inventoryItem.quantity == null ? '未填写' : inventoryItem.quantity}</b>
-                  {product.count_unit ? <span className="ml-0.5 text-xs text-slate-500">{product.count_unit}</span> : null}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-4 tabular-nums">
-                {stats ? (
-                  <span className="min-w-0 truncate text-slate-600">
-                    上期 {stats.prevCount ? (stats.prevCount.converted ? formatCompactQty(stats.prevCount.convertedQuantity) : `${formatCompactQty(stats.prevCount.rawQuantity)}${stats.prevCount.rawUnit}`) : '首次'}
-                    {' · '}到货 <b className={stats.hasUnconvertedArrivals ? 'text-amber-700' : 'text-brand-700'}>{formatCompactArrivalText(stats)}</b>
-                    {' · '}消耗 <b className={stats.estimatedConsumption !== null && stats.estimatedConsumption < 0 ? 'text-red-700' : 'text-slate-800'}>{formatCompactQty(stats.estimatedConsumption)}</b>
+          return <div key={inventoryItem.id} {...dragHandle.props}>
+            <article className={`flex items-start gap-2.5 rounded-xl border p-3 select-none ${dragHandle.isDragging ? '' : 'transition'} ${inventorySelectionMode ? 'cursor-pointer' : insight ? 'cursor-pointer' : ''} ${cardTone} ${floatingClass}`} onClick={(event) => {
+              if (linkedInventoryReorder.wasJustDragged()) return;
+              if ((event.target as HTMLElement).closest('input, button, a')) return;
+              if (inventorySelectionMode) {
+                setSelectedInventoryIds((current) => current.includes(inventoryItem.id) ? current.filter((id) => id !== inventoryItem.id) : [...current, inventoryItem.id]);
+              } else if (insight) {
+                setSelectedInsightItemId(inventoryItem.id);
+              }
+            }}>
+              {isReviewable && inventorySelectionMode ? <input aria-label={`选择重新点货：${product.name}`} checked={selected} className="mt-1 h-5 w-5" onChange={() => setSelectedInventoryIds((current) => current.includes(inventoryItem.id) ? current.filter((id) => id !== inventoryItem.id) : [...current, inventoryItem.id])} type="checkbox" /> : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-1.5">
+                    <b className="truncate text-sm text-slate-900">{product.name}</b>
+                    <span className="truncate text-xs text-slate-400">{product.spec || '无规格'}</span>
+                  </div>
+                  <span className="shrink-0 text-right tabular-nums">
+                    <b className="text-base text-brand-800">{inventoryItem.quantity == null ? '未填写' : inventoryItem.quantity}</b>
+                    {product.count_unit ? <span className="ml-0.5 text-xs text-slate-500">{product.count_unit}</span> : null}
                   </span>
-                ) : (
-                  <span className="min-w-0 truncate text-slate-500">{product.spec || '无规格'} · {product.count_unit || '单位'}</span>
-                )}
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {rejected ? <span className="font-bold text-red-700">本轮驳回</span> : null}
-                  {!rejected && showAlert && diag.primaryShortLabel ? (
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
-                      {diag.primaryShortLabel}
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-4 tabular-nums">
+                  {stats ? (
+                    <span className="min-w-0 truncate text-slate-600">
+                      上期 {stats.prevCount ? (stats.prevCount.converted ? formatCompactQty(stats.prevCount.convertedQuantity) : `${formatCompactQty(stats.prevCount.rawQuantity)}${stats.prevCount.rawUnit}`) : '首次'}
+                      {' · '}到货 <b className={stats.hasUnconvertedArrivals ? 'text-amber-700' : 'text-brand-700'}>{formatCompactArrivalText(stats)}</b>
+                      {' · '}消耗 <b className={stats.estimatedConsumption !== null && stats.estimatedConsumption < 0 ? 'text-red-700' : 'text-slate-800'}>{formatCompactQty(stats.estimatedConsumption)}</b>
                     </span>
-                  ) : !rejected && stats?.dailyConsumption !== null && stats?.dailyConsumption !== undefined ? (
-                    <span className={diag?.isLowStock ? 'font-semibold text-amber-700' : 'text-slate-500'}>
-                      均{formatCompactQty(stats.dailyConsumption, 1)}{stats.estimatedDaysLeft !== null ? ` · 余${formatCompactQty(stats.estimatedDaysLeft, 1)}天` : ''}
-                    </span>
-                  ) : null}
-                </span>
+                  ) : (
+                    <span className="min-w-0 truncate text-slate-500">{product.spec || '无规格'} · {product.count_unit || '单位'}</span>
+                  )}
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {rejected ? <span className="font-bold text-red-700">本轮驳回</span> : null}
+                    {!rejected && showAlert && diag.primaryShortLabel ? (
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
+                        {diag.primaryShortLabel}
+                      </span>
+                    ) : !rejected && stats?.dailyConsumption !== null && stats?.dailyConsumption !== undefined ? (
+                      <span className={diag?.isLowStock ? 'font-semibold text-amber-700' : 'text-slate-500'}>
+                        均{formatCompactQty(stats.dailyConsumption, 1)}{stats.estimatedDaysLeft !== null ? ` · 余${formatCompactQty(stats.estimatedDaysLeft, 1)}天` : ''}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
               </div>
-            </div>
-          </article>;
+            </article>
+          </div>;
         })}</div>}
         {isReviewable && linkedInventory && inventorySelectionMode ? <div className="mt-3 grid grid-cols-2 gap-2"><button className="ui-button-secondary" onClick={() => { setInventorySelectionMode(false); setSelectedInventoryIds([]); }} type="button">取消选择</button><button className="ui-button-secondary border-red-200 text-red-700" onClick={rejectSelectedInventoryItems} type="button">部分驳回所选项</button></div> : null}
         {isReviewable && linkedInventory && rejectedInventoryIds.length > 0 && !inventorySelectionMode ? <button className="mt-3 text-sm font-bold text-brand-700" onClick={() => { setSelectedInventoryIds([]); setRejectedInventoryIds([]); }} type="button">撤销全部点货驳回</button> : null}

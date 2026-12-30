@@ -6,8 +6,10 @@ import { PageShell } from '../components/layout/PageShell';
 import { canManageV1ProductsFromTask } from '../features/access/roleCapabilities';
 import { useAuth } from '../features/auth/AuthContext';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { applyInventoryViewOrder } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights, type InventoryItemInsight } from '../features/inventory-analytics/useInventoryPeriodInsights';
+import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
 import { supabase } from '../lib/supabase';
 import { asProductSnapshot, normalizeQuantityInput, type TaskItemRow } from '../features/tasks/taskCalculations';
 import { useTaskSession } from '../features/tasks/useTaskSession';
@@ -145,6 +147,18 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     storeId: task.sessionData?.task.store_id ?? auth.store?.id ?? null,
     taskId: task.sessionData?.task.id ?? null,
   });
+  const inventoryViewOrder = useInventoryViewOrder(
+    task.sessionData?.task.store_id ?? auth.store?.id ?? null,
+    mode === 'inventory',
+  );
+  const displayedProcessedItems = useMemo(
+    () => (mode === 'inventory' ? applyInventoryViewOrder(task.processedItems, inventoryViewOrder.orderedKeys) : task.processedItems),
+    [inventoryViewOrder.orderedKeys, mode, task.processedItems],
+  );
+  const displayedPendingItems = useMemo(
+    () => (mode === 'inventory' ? applyInventoryViewOrder(task.pendingItems, inventoryViewOrder.orderedKeys) : task.pendingItems),
+    [inventoryViewOrder.orderedKeys, mode, task.pendingItems],
+  );
   const currentInsight = task.currentItem ? (inventoryInsights.insightsByItemId[task.currentItem.id] ?? null) : null;
   const isManager = canManageV1ProductsFromTask(auth.profile?.role);
   const canCorrectProduct = productPermissions.incorrect;
@@ -460,7 +474,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
             <div className={`grid lg:grid-cols-[230px_1fr_230px] ${compact ? 'gap-2.5' : 'gap-4'}`}>
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.processedLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={task.processedItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedProcessedItems} onSelect={task.goToIndex} sourceItems={task.items} />
               </aside>
 
               <section className={`rounded-2xl bg-white shadow-sm ${compact ? 'p-3.5' : 'p-5'}`}>
@@ -634,7 +648,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.pendingLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={task.pendingItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedPendingItems} onSelect={task.goToIndex} sourceItems={task.items} />
               </aside>
             </div>
           </>
@@ -644,7 +658,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
       <TaskDrawer
         currentId={task.currentItem?.id}
         insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined}
-        items={task.processedItems}
+        items={displayedProcessedItems}
         onClose={() => setShowProcessedDrawer(false)}
         onSelect={task.goToIndex}
         open={showProcessedDrawer}
@@ -654,7 +668,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
       <TaskDrawer
         currentId={task.currentItem?.id}
         insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined}
-        items={task.pendingItems}
+        items={displayedPendingItems}
         onClose={() => setShowPendingDrawer(false)}
         onSelect={task.goToIndex}
         open={showPendingDrawer}

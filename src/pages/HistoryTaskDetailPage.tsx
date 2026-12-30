@@ -1,5 +1,5 @@
 import { FileSpreadsheet } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
@@ -8,8 +8,11 @@ import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { loadSubmittedTaskDetailView, type HistoryTask } from '../features/history/historyService';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
+import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
+import { useLongPressReorder } from '../features/inventory-analytics/useLongPressReorder';
 import { asProductSnapshot } from '../features/tasks/taskCalculations';
 import type { TaskWithItems } from '../features/tasks/taskService';
 import { supabase } from '../lib/supabase';
@@ -126,11 +129,50 @@ export function HistoryTaskDetailPage() {
   const anomalyTotal = inventoryInsights.summary.criticalCount + inventoryInsights.summary.warningCount;
   const showAdminAlerts = Boolean(isAdmin && isInventory && inventoryInsights.settings.anomaly_alerts_enabled);
 
-  const visibleItems = view?.detail.items.filter((item) => {
+  const viewOrder = useInventoryViewOrder(view?.detail.task.store_id, Boolean(isInventory));
+
+  const { activeOrderedItems, resolvedLifecycleItems } = useMemo(() => {
+    const source = view?.detail.items ?? [];
+    if (!isInventory) {
+      return { activeOrderedItems: source, resolvedLifecycleItems: [] as typeof source };
+    }
+    const active: typeof source = [];
+    const resolved: typeof source = [];
+    for (const item of source) {
+      if (item.product_action_status === 'deletion_approved' || item.product_action_status === 'archive_approved') {
+        resolved.push(item);
+      } else {
+        active.push(item);
+      }
+    }
+    return {
+      activeOrderedItems: applyInventoryViewOrder(active, viewOrder.orderedKeys),
+      resolvedLifecycleItems: resolved,
+    };
+  }, [isInventory, view?.detail.items, viewOrder.orderedKeys]);
+
+  const visibleActiveItems = useMemo(() => activeOrderedItems.filter((item) => {
     if (!onlyAnomalies || !showAdminAlerts) return true;
     const diag = inventoryInsights.insightsByItemId[item.id]?.diagnosis;
     return diag ? diag.severity !== 'normal' : false;
-  }) ?? [];
+  }), [activeOrderedItems, inventoryInsights.insightsByItemId, onlyAnomalies, showAdminAlerts]);
+
+  const visibleResolvedItems = useMemo(() => resolvedLifecycleItems.filter((item) => {
+    if (!onlyAnomalies || !showAdminAlerts) return true;
+    const diag = inventoryInsights.insightsByItemId[item.id]?.diagnosis;
+    return diag ? diag.severity !== 'normal' : false;
+  }), [inventoryInsights.insightsByItemId, onlyAnomalies, resolvedLifecycleItems, showAdminAlerts]);
+
+  const visibleActiveIds = useMemo(() => visibleActiveItems.map((item) => item.id), [visibleActiveItems]);
+  const visibleActiveOrderKeys = useMemo(() => visibleActiveItems.map(inventoryItemOrderKey), [visibleActiveItems]);
+
+  const dragReorder = useLongPressReorder({
+    enabled: Boolean(isInventory && visibleActiveItems.length > 1),
+    itemIds: visibleActiveIds,
+    onReorder: (fromIndex, toIndex) => {
+      viewOrder.reorderVisibleKeys(visibleActiveOrderKeys, fromIndex, toIndex);
+    },
+  });
 
   return <PageShell eyebrow="提交记录" title={view ? taskTypeLabel[view.detail.task.task_type] : '单据明细'} backTo={reviewBackTo || '/app/history'} contentGapClassName="gap-3">
     {status === 'loading' ? <LoadingState label="正在加载单据明细" /> : null}
@@ -171,8 +213,10 @@ export function HistoryTaskDetailPage() {
           <div className="flex items-center gap-2">
             <FileSpreadsheet className="h-5 w-5 text-brand-700" />
             <h2 className="font-bold text-slate-900">货品明细</h2>
-            {isInventory && inventoryInsights.context ? (
-              <span className="text-[11px] text-slate-400">点击条目看详情{isAdmin ? '与 AI 分析' : ''}</span>
+            {isInventory ? (
+              <span className="text-[11px] text-slate-400">
+                {dragReorder.isDragging ? '上下拖动调整顺序，松手保存' : `长按拖动调序${inventoryInsights.context ? ` · 点击看详情${isAdmin ? '与AI分析' : ''}` : ''}`}
+              </span>
             ) : null}
           </div>
           {showAdminAlerts && anomalyTotal > 0 ? (
@@ -194,36 +238,37 @@ export function HistoryTaskDetailPage() {
             </div>
           ) : null}
         </div>
-        <div className="space-y-2">
-          {visibleItems.map((item, visibleIndex) => {
-            const index = view.detail.items.findIndex((entry) => entry.id === item.id);
+        <div className="space-y-2" style={isInventory ? { WebkitTouchCallout: 'none' } : undefined}>
+          {visibleActiveItems.map((item, activeIndex) => {
             const snapshot = asProductSnapshot(item.product_snapshot);
-            const isResolvedLifecycle = item.product_action_status === 'deletion_approved' || item.product_action_status === 'archive_approved';
-            const startsResolvedSection = !onlyAnomalies && isResolvedLifecycle && (visibleIndex === 0 || (visibleItems[visibleIndex - 1]?.product_action_status !== 'deletion_approved' && visibleItems[visibleIndex - 1]?.product_action_status !== 'archive_approved'));
             const actionStatus = item.product_action_status === 'deletion_requested' ? '申请删除' : item.product_action_status === 'archive_requested' ? '申请归档' : item.product_action_status === 'deletion_approved' ? '已确认删除' : item.product_action_status === 'archive_approved' ? '已确认归档' : item.product_action_status === 'deletion_ignored' ? '删除已拒绝' : item.product_action_status === 'archive_ignored' ? '归档已拒绝' : '';
             const quantity = item.status === 'no_order_needed' ? '-' : `${item.quantity ?? '-'}${item.quantity === null ? '' : ` ${snapshot.count_unit}`}`;
             const insight = isInventory ? inventoryInsights.insightsByItemId[item.id] : undefined;
             const stats = insight?.stats;
             const diag = insight?.diagnosis;
             const itemHasAlert = Boolean(showAdminAlerts && diag && diag.severity !== 'normal');
-            const cardTone = isResolvedLifecycle
-              ? 'border-slate-200 bg-slate-50'
-              : itemHasAlert && diag?.severity === 'critical'
-                ? 'border-red-300 bg-red-50/75 hover:border-red-400'
-                : itemHasAlert && diag?.severity === 'warning'
-                  ? 'border-amber-300 bg-amber-50/75 hover:border-amber-400'
-                  : 'border-slate-200 bg-white hover:border-slate-300';
+            const dragHandle = isInventory ? dragReorder.getItemProps(item.id, activeIndex) : null;
+            const floatingClass = dragHandle?.isDragging
+              ? 'shadow-[0_14px_30px_-8px_rgba(15,23,42,0.24),0_4px_12px_-4px_rgba(15,23,42,0.12)] ring-2 ring-brand-500/75 bg-white'
+              : '';
+            const cardTone = itemHasAlert && diag?.severity === 'critical'
+              ? 'border-red-300 bg-red-50/75 hover:border-red-400'
+              : itemHasAlert && diag?.severity === 'warning'
+                ? 'border-amber-300 bg-amber-50/75 hover:border-amber-400'
+                : 'border-slate-200 bg-white hover:border-slate-300';
 
-            return <div key={item.id}>
-              {startsResolvedSection ? <div className="mb-2 mt-3 rounded-lg bg-slate-200/80 px-3 py-2 text-xs font-bold text-slate-700">以下为本次点货中已确认归档或删除的货品（{lifecycleItemCount}）</div> : null}
+            return <div key={item.id} {...(dragHandle?.props ?? {})}>
               <article
-                className={`rounded-xl border p-3 transition ${insight ? 'cursor-pointer active:scale-[0.995]' : ''} ${cardTone}`}
-                onClick={insight ? () => setSelectedItemId(item.id) : undefined}
+                className={`rounded-xl border p-3 select-none ${dragHandle?.isDragging ? '' : 'transition'} ${insight ? 'cursor-pointer' : ''} ${cardTone} ${floatingClass}`}
+                onClick={() => {
+                  if (dragReorder.wasJustDragged()) return;
+                  if (insight) setSelectedItemId(item.id);
+                }}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <b className="text-slate-900">{index + 1}. {snapshot.name}</b>
+                      <b className="text-slate-900">{activeIndex + 1}. {snapshot.name}</b>
                       {item.is_extra_item ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">本次新增</span> : null}
                     </div>
                     <p className="mt-1 truncate text-xs text-slate-500">{snapshot.spec || '无规格'}</p>
@@ -265,6 +310,37 @@ export function HistoryTaskDetailPage() {
                       <span className="min-w-0 truncate text-right text-slate-500">{item.staff_note || (item.is_extra_item ? '本次新增货品' : '无备注')}</span>
                     </>
                   )}
+                </div>
+              </article>
+            </div>;
+          })}
+          {visibleResolvedItems.length > 0 && !onlyAnomalies ? (
+            <div className="mb-2 mt-3 rounded-lg bg-slate-200/80 px-3 py-2 text-xs font-bold text-slate-700">
+              以下为本次点货中已确认归档或删除的货品（{lifecycleItemCount}）
+            </div>
+          ) : null}
+          {visibleResolvedItems.map((item, resolvedIndex) => {
+            const snapshot = asProductSnapshot(item.product_snapshot);
+            const actionStatus = item.product_action_status === 'deletion_approved' ? '已确认删除' : '已确认归档';
+            const quantity = item.status === 'no_order_needed' ? '-' : `${item.quantity ?? '-'}${item.quantity === null ? '' : ` ${snapshot.count_unit}`}`;
+            const insight = isInventory ? inventoryInsights.insightsByItemId[item.id] : undefined;
+            return <div key={item.id}>
+              <article
+                className={`rounded-xl border border-slate-200 bg-slate-50 p-3 transition ${insight ? 'cursor-pointer' : ''}`}
+                onClick={insight ? () => setSelectedItemId(item.id) : undefined}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <b className="text-slate-900">{visibleActiveItems.length + resolvedIndex + 1}. {snapshot.name}</b>
+                    </div>
+                    <p className="mt-1 truncate text-xs text-slate-500">{snapshot.spec || '无规格'}</p>
+                  </div>
+                  <strong className="shrink-0 text-base leading-6 tabular-nums text-slate-900">{quantity}</strong>
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100/80 pt-2 text-[11px] leading-4">
+                  <span className="font-semibold text-brand-700">{actionStatus}</span>
+                  <span className="min-w-0 truncate text-right text-slate-500">{item.staff_note || '无备注'}</span>
                 </div>
               </article>
             </div>;

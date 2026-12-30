@@ -254,6 +254,35 @@ const safeBaseUrl = (value: string | undefined) => {
 
 const defaultSleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
+export interface ChatMessage {
+  content: string | null;
+  name?: string;
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    function: { arguments: string; name: string };
+    id: string;
+    type: 'function';
+  }>;
+}
+
+export interface ChatToolDefinition {
+  function: {
+    description: string;
+    name: string;
+    parameters: Record<string, unknown>;
+  };
+  type: 'function';
+}
+
+export interface ChatCompletionResult {
+  content: string;
+  finishReason: string;
+  model: string;
+  toolCalls: Array<{ arguments: string; id: string; name: string }>;
+  usage: ModelUsage;
+}
+
 export class DeepSeekClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
@@ -272,6 +301,81 @@ export class DeepSeekClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sleep = options.sleep ?? defaultSleep;
     this.timeoutMs = Math.max(5_000, Math.min(60_000, options.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+  }
+
+  async chat(options: {
+    jsonMode?: boolean;
+    maxTokens?: number;
+    messages: ChatMessage[];
+    temperature?: number;
+    tools?: ChatToolDefinition[];
+  }): Promise<ChatCompletionResult> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.max(this.timeoutMs, 40_000));
+    try {
+      const body: Record<string, unknown> = {
+        max_tokens: options.maxTokens ?? 1_600,
+        messages: options.messages,
+        model: this.model,
+        stream: false,
+        temperature: options.temperature ?? 0.2,
+      };
+      if (this.supportsThinking) {
+        body.thinking = { type: 'disabled' };
+      }
+      if (options.jsonMode) {
+        body.response_format = { type: 'json_object' };
+      }
+      if (options.tools && options.tools.length > 0) {
+        body.tools = options.tools;
+        body.tool_choice = 'auto';
+      }
+
+      const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+        body: JSON.stringify(body),
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        method: 'POST',
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const error = publicHttpError(response.status);
+        throw new DeepSeekReviewError(error.code, error.message, error.retryable, retryAfterMilliseconds(response));
+      }
+
+      const payload = asRecord(await response.json());
+      const choices = Array.isArray(payload.choices) ? payload.choices : [];
+      const first = asRecord(choices[0]);
+      const message = asRecord(first.message);
+      const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      const toolCalls = rawToolCalls.flatMap((entry) => {
+        const call = asRecord(entry);
+        const fn = asRecord(call.function);
+        const id = typeof call.id === 'string' && call.id ? call.id : crypto.randomUUID();
+        const name = typeof fn.name === 'string' ? fn.name.trim() : '';
+        const args = typeof fn.arguments === 'string' ? fn.arguments : '{}';
+        return name ? [{ arguments: args, id, name }] : [];
+      });
+
+      return {
+        content: typeof message.content === 'string' ? message.content.trim() : '',
+        finishReason: typeof first.finish_reason === 'string' ? first.finish_reason : 'stop',
+        model: typeof payload.model === 'string' && payload.model.trim() ? payload.model : this.model,
+        toolCalls,
+        usage: normalizeUsage(payload.usage),
+      };
+    } catch (error) {
+      if (error instanceof DeepSeekReviewError) throw error;
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw new DeepSeekReviewError('MODEL_TIMEOUT', 'AI 服务响应超时，请稍后重试。', true);
+      }
+      throw new DeepSeekReviewError('MODEL_NETWORK_ERROR', '无法连接 AI 服务，请检查接口地址与网络。', true);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async review(systemPrompt: string, structuredContext: string): Promise<ModelReviewResult> {

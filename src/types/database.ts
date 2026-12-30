@@ -1608,6 +1608,44 @@ export type Database = {
         };
         Returns: Json;
       };
+      get_inventory_ai_settings: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_save_inventory_ai_settings: {
+        Args: {
+          p_anomaly_alerts_enabled: boolean;
+          p_calibration_cycle_interval?: number;
+          p_item_ai_analysis_enabled: boolean;
+          p_min_calibration_days?: number;
+          p_periodic_calibration_enabled: boolean;
+        };
+        Returns: Json;
+      };
+      get_inventory_period_context: {
+        Args: {
+          p_reference_at?: string | null;
+          p_store_id: string;
+          p_task_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_get_inventory_item_deep_context: {
+        Args: {
+          p_product_id?: string | null;
+          p_product_name?: string | null;
+          p_scope?: string;
+          p_store_id: string;
+          p_task_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_get_inventory_calibration_overview: {
+        Args: {
+          p_store_id?: string | null;
+        };
+        Returns: Json;
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

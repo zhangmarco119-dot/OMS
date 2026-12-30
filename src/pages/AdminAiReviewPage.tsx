@@ -1,173 +1,97 @@
-import { Bot, ChevronDown, ChevronUp, ExternalLink, RefreshCw, SkipForward } from 'lucide-react';
+import { Bot, CheckCircle2, KeyRound, RefreshCw, Sliders, Sparkles, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '../components/ui/Feedback';
-import { AiSuggestionCard } from '../features/ai-review/AiSuggestionCard';
-import { buildAiArrivalDraftPatch } from '../features/ai-review/arrivalAiDraftPatch';
-import { saveAiFollowUpTaskDraft, type AiProductCreationReviewDraft } from '../features/ai-review/aiReviewDrafts';
-import { useAiPilotSettings } from '../features/ai-review/useAiPilotSettings';
+import { ErrorState, LoadingState, StatusBadge } from '../components/ui/Feedback';
+import { SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
+import type { InventoryAiSettings } from '../features/inventory-analytics/periodCalculator';
 import { supabase } from '../lib/supabase';
 import {
-  actOnAiSuggestion,
   listAiProviderModels,
-  listAiReviews,
   loadAiProviderConfig,
-  loadAiReview,
-  rerunAiReview,
   saveAiProviderConfig,
-  saveAiSettings,
-  skipAiReview,
   type AiProviderConfig,
-  type AiReviewDetail,
-  type AiReviewRun,
-  type AiRunStatus,
-  type AiSuggestion,
-  type AiWorkflow,
 } from '../services/ai-review.service';
-import type { Json } from '../types/database';
+import {
+  defaultInventoryAiSettings,
+  loadInventoryCalibrationOverview,
+  saveInventoryAiSettings,
+  triggerStoreInventoryCalibration,
+  type InventoryCalibrationOverview,
+} from '../services/inventory-analytics.service';
 
-const workflowLabel: Record<AiWorkflow, string> = {
-  arrival_report: '到货上报',
-  inventory: '点货',
-  order: '订货',
-  product: '货品库',
-  product_creation_request: '新增货品申请',
-  v2_task: 'V2 任务',
-};
-
-const statusLabel: Record<AiRunStatus, string> = {
-  completed: '检查完成',
-  failed: '检查失败',
-  queued: '等待检查',
-  running: '检查中',
-  skipped: '已跳过',
-  stale: '结果已失效',
-};
-
-const businessHref = (run: AiReviewRun) => run.workflow === 'arrival_report'
-  ? `/app/admin/arrivals/${run.entityId}`
-  : ['inventory', 'order'].includes(run.workflow)
-    ? `/app/history/${run.entityId}`
-    : run.workflow === 'v2_task'
-      ? `/app/admin/tasks/${run.entityId}`
-      : run.workflow === 'product'
-        ? '/app/admin/products'
-        : '/app/todos';
-
-const formatTime = (value: string) => {
+const formatTime = (value: string | null) => {
+  if (!value) return '尚未标定';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN');
 };
 
-const existingProductIdFromSuggestion = (suggestion: AiSuggestion) => (
-  suggestion.actionType === 'use_existing_product' && typeof suggestion.draftPatch.product_id === 'string'
-    ? suggestion.draftPatch.product_id
-    : null
-);
-
-const canAdoptSuggestion = (workflow: AiWorkflow, suggestion: AiSuggestion) => {
-  if (workflow === 'arrival_report') return buildAiArrivalDraftPatch(suggestion, suggestion.draftPatch) !== null;
-  if (workflow === 'product' || workflow === 'product_creation_request') {
-    return suggestion.actionType === 'replace_fields' || Boolean(existingProductIdFromSuggestion(suggestion));
-  }
-  if (workflow === 'inventory') return ['edit_quantity', 'use_existing_product'].includes(suggestion.actionType);
-  if (workflow === 'order') return ['edit_quantity', 'mark_no_order_needed'].includes(suggestion.actionType);
-  return false;
-};
-
 export function AdminAiReviewPage() {
   const auth = useAuth();
-  const aiPilot = useAiPilotSettings();
-  const navigate = useNavigate();
-  const [runs, setRuns] = useState<AiReviewRun[]>([]);
-  const [total, setTotal] = useState(0);
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [message, setMessage] = useState('');
-  const [storeId, setStoreId] = useState('');
-  const [workflow, setWorkflow] = useState<AiWorkflow | ''>('');
-  const [status, setStatus] = useState<AiRunStatus | ''>('');
-  const [risk, setRisk] = useState<'all' | 'critical' | 'warning' | 'info' | 'none'>('all');
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<AiReviewDetail | null>(null);
-  const [detailState, setDetailState] = useState<'idle' | 'loading' | 'error'>('idle');
-  const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
   const [providerConfig, setProviderConfig] = useState<AiProviderConfig | null>(null);
-  const [providerForm, setProviderForm] = useState<{ apiKey: string; baseUrl: string; model: string }>({ apiKey: '', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro' });
-  const [providerMessage, setProviderMessage] = useState('');
+  const [providerForm, setProviderForm] = useState({
+    apiKey: '',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+  });
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [savingAuto, setSavingAuto] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [providerMessage, setProviderMessage] = useState('');
 
-  const pilotStores = (aiPilot.settings?.pilotStores ?? []).filter((store) => store.enabled);
+  const [overview, setOverview] = useState<InventoryCalibrationOverview | null>(null);
+  const [settingsForm, setSettingsForm] = useState<InventoryAiSettings>(defaultInventoryAiSettings);
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [calibratingStoreId, setCalibratingStoreId] = useState<string | null>(null);
+  const [calibrationMessage, setCalibrationMessage] = useState('');
 
-  const load = useCallback(async () => {
+  const loadAll = useCallback(async () => {
     if (!supabase || auth.profile?.role !== 'admin') return;
     setPhase('loading');
+    setErrorMessage('');
     try {
-      const response = await listAiReviews(supabase, { status, storeIds: storeId ? [storeId] : undefined, workflow });
-      setRuns(response.items);
-      setTotal(response.total);
+      const [provider, nextOverview] = await Promise.all([
+        loadAiProviderConfig(supabase),
+        loadInventoryCalibrationOverview(supabase),
+      ]);
+      setProviderConfig(provider);
+      setProviderForm((current) => ({
+        ...current,
+        baseUrl: provider.baseUrl || 'https://api.deepseek.com',
+        model: provider.model || 'deepseek-chat',
+      }));
+      setOverview(nextOverview);
+      setSettingsForm(nextOverview.settings);
       setPhase('ready');
-      setMessage('');
     } catch (error) {
       setPhase('error');
-      setMessage(error instanceof Error ? error.message : '加载 AI 质检记录失败。');
+      setErrorMessage(error instanceof Error ? error.message : '加载 AI 盘点分析配置失败。');
     }
-  }, [auth.profile?.role, status, storeId, workflow]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  useEffect(() => {
-    if (auth.profile?.role !== 'admin' || !supabase) return;
-    void loadAiProviderConfig(supabase)
-      .then((config) => {
-        setProviderConfig(config);
-        setProviderForm((current) => ({ ...current, baseUrl: config.baseUrl, model: config.model }));
-      })
-      .catch(() => undefined);
   }, [auth.profile?.role]);
 
-  const toggleAutoRun = async () => {
-    const settings = aiPilot.settings;
-    if (!supabase || !settings) return;
-    setSavingAuto(true);
-    setProviderMessage('');
-    try {
-      await saveAiSettings(supabase, {
-        adminApplyEnabled: settings.adminApplyEnabled,
-        adminVisible: settings.adminVisible,
-        autoRunEnabled: !settings.autoRunEnabled,
-        dailyRunLimit: settings.dailyRunLimit ?? 200,
-        globalEnabled: settings.globalEnabled,
-        workflowFlags: settings.workflowFlags,
-      });
-      await aiPilot.reload();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '保存自动分析开关失败。');
-    } finally {
-      setSavingAuto(false);
-    }
-  };
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
 
   const saveProvider = async () => {
     if (!supabase) return;
     setSavingProvider(true);
     setProviderMessage('');
     try {
-      const config = await saveAiProviderConfig(supabase, {
+      const saved = await saveAiProviderConfig(supabase, {
         apiKey: providerForm.apiKey.trim() || null,
         baseUrl: providerForm.baseUrl.trim(),
-        model: providerForm.model,
+        model: providerForm.model.trim(),
       });
-      setProviderConfig(config);
+      setProviderConfig(saved);
       setProviderForm((current) => ({ ...current, apiKey: '' }));
-      setProviderMessage('模型与 API Key 已保存。');
+      setProviderMessage('API Key 与模型配置已保存。');
     } catch (error) {
-      setProviderMessage(error instanceof Error ? error.message : '保存模型与 API Key 失败。');
+      setProviderMessage(error instanceof Error ? error.message : '保存 API 配置失败。');
     } finally {
       setSavingProvider(false);
     }
@@ -178,12 +102,12 @@ export function AdminAiReviewPage() {
     setSavingProvider(true);
     setProviderMessage('');
     try {
-      const config = await saveAiProviderConfig(supabase, {
+      const saved = await saveAiProviderConfig(supabase, {
         baseUrl: providerForm.baseUrl.trim(),
         clearApiKey: true,
-        model: providerForm.model,
+        model: providerForm.model.trim(),
       });
-      setProviderConfig(config);
+      setProviderConfig(saved);
       setProviderMessage('API Key 已清除。');
     } catch (error) {
       setProviderMessage(error instanceof Error ? error.message : '清除 API Key 失败。');
@@ -199,219 +123,333 @@ export function AdminAiReviewPage() {
     try {
       const models = await listAiProviderModels(supabase);
       setModelOptions(models);
-      setProviderForm((current) => ({ ...current, model: models.includes(current.model) ? current.model : (models[0] ?? current.model) }));
-      setProviderMessage(models.length > 0 ? '已获取模型列表，请选择要使用的模型后保存。' : '该 API Key 未返回可用模型。');
+      setProviderForm((current) => ({
+        ...current,
+        model: models.includes(current.model) ? current.model : (models[0] ?? current.model),
+      }));
+      setProviderMessage(models.length > 0 ? `已获取 ${models.length} 个可用模型，请选择后保存。` : '接口未返回模型列表，可手动填写模型名称。');
     } catch (error) {
-      setProviderMessage(error instanceof Error ? error.message : '获取模型列表失败。');
+      setProviderMessage(error instanceof Error ? error.message : '获取模型列表失败，请确认已保存有效的 API Key 与接口地址。');
     } finally {
       setLoadingModels(false);
     }
   };
 
-  const visibleRuns = runs.filter((run) => risk === 'all'
-    || (risk === 'none' ? run.suggestionCount === 0 : run.maxSeverity === risk));
-
-  const openDetail = async (run: AiReviewRun) => {
-    if (expandedId === run.id) {
-      setExpandedId(null);
-      setDetail(null);
-      return;
-    }
+  const persistSettings = async (next: InventoryAiSettings) => {
     if (!supabase) return;
-    setExpandedId(run.id);
-    setDetail(null);
-    setDetailState('loading');
+    setSettingsForm(next);
+    setSavingSettings(true);
+    setSettingsMessage('');
     try {
-      setDetail(await loadAiReview(supabase, run.id));
-      setDetailState('idle');
-    } catch (error) {
-      setDetailState('error');
-      setMessage(error instanceof Error ? error.message : '加载 AI 建议失败。');
-    }
-  };
-
-  const refreshDetail = async (runId: string) => {
-    if (!supabase) return;
-    setDetail(await loadAiReview(supabase, runId));
-    await load();
-  };
-
-  const ignore = async (suggestion: AiSuggestion) => {
-    if (!supabase || !detail) return;
-    setBusySuggestionId(suggestion.id);
-    try {
-      const result = await actOnAiSuggestion(supabase, suggestion.id, 'ignore', null, suggestion.sourceHash || null);
-      await refreshDetail(detail.run.id);
-      if (result.status === 'stale') setMessage('原始数据已变化，这条 AI 建议已自动标记为失效。');
-    } catch (error) { setMessage(error instanceof Error ? error.message : '忽略 AI 建议失败。'); }
-    finally { setBusySuggestionId(null); }
-  };
-
-  const adopt = async (suggestion: AiSuggestion, modifiedValue?: Json) => {
-    if (!supabase || !detail) return;
-    const run = detail.run;
-    const existingProductId = existingProductIdFromSuggestion(suggestion);
-    if (existingProductId && (run.workflow === 'product' || run.workflow === 'product_creation_request')) {
-      navigate('/app/admin/products', {
-        state: {
-          aiCancelNewDraft: run.workflow === 'product_creation_request' || !run.entityId,
-          aiExistingProductId: existingProductId,
-          aiSourceWorkflow: run.workflow,
-          aiSuggestionId: suggestion.id,
-          aiStoreId: run.storeId,
-        },
+      const saved = await saveInventoryAiSettings(supabase, {
+        anomalyAlertsEnabled: next.anomaly_alerts_enabled,
+        calibrationCycleInterval: next.calibration_cycle_interval,
+        itemAiAnalysisEnabled: next.item_ai_analysis_enabled,
+        minCalibrationDays: next.min_calibration_days,
+        periodicCalibrationEnabled: next.periodic_calibration_enabled,
       });
-      return;
+      setSettingsForm(saved);
+      setSettingsMessage('功能开关与标定周期已保存。');
+    } catch (error) {
+      setSettingsMessage(error instanceof Error ? error.message : '保存功能开关失败。');
+    } finally {
+      setSavingSettings(false);
     }
-    setBusySuggestionId(suggestion.id);
+  };
+
+  const runManualCalibration = async (storeId: string, storeName: string) => {
+    if (!supabase || calibratingStoreId) return;
+    setCalibratingStoreId(storeId);
+    setCalibrationMessage('');
     try {
-      const result = await actOnAiSuggestion(supabase, suggestion.id, 'apply_to_draft', modifiedValue === undefined ? null : JSON.stringify({ modified_value: modifiedValue }), suggestion.sourceHash || null);
-      if (result.status === 'stale') {
-        await refreshDetail(detail.run.id);
-        setMessage('原始数据已变化，这条 AI 建议已失效，请重新检查后再采纳。');
-        return;
+      const result = await triggerStoreInventoryCalibration(supabase, { force: true, storeId });
+      if (result.status === 'succeeded') {
+        setCalibrationMessage(`${storeName} 标定完成：更新 ${result.calibratedCount} 项物料基准${result.totalTokens ? `（消耗 ${result.totalTokens} tokens）` : ''}。`);
+      } else {
+        setCalibrationMessage(`${storeName}：${result.reason || result.summary || '本次已跳过。'}`);
       }
-      if (result.status !== 'applied_to_draft') throw new Error('AI 建议未能安全写入草稿，请刷新后重试。');
-      if (run.workflow === 'arrival_report') {
-        navigate(`/app/arrivals/${run.entityId}/correct`, { state: { aiDraftPatch: result.draftPatch, aiModifiedValue: modifiedValue, aiSuggestionId: suggestion.id } });
-        return;
-      }
-      if (['inventory', 'order', 'v2_task'].includes(run.workflow)) {
-        saveAiFollowUpTaskDraft({
-          actionType: suggestion.actionType,
-          currentValue: suggestion.currentValue,
-          draftPatch: result.draftPatch,
-          entityId: run.entityId,
-          fieldPath: suggestion.fieldPath,
-          rationale: suggestion.rationale,
-          sourceWorkflow: run.workflow as 'inventory' | 'order' | 'v2_task',
-          storeId: run.storeId,
-          storeName: run.storeName,
-          suggestionId: suggestion.id,
-          suggestedValue: modifiedValue ?? suggestion.suggestedValue,
-          title: suggestion.title,
-        });
-        navigate('/app/admin/tasks/publish?source=ai-review');
-        return;
-      }
-      if (run.workflow === 'product') {
-        navigate('/app/admin/products', { state: { aiDraftPatch: result.draftPatch, aiEntityId: run.entityId, aiModifiedValue: modifiedValue, aiSuggestionId: suggestion.id, aiStoreId: run.storeId } });
-        return;
-      }
-      if (run.workflow === 'product_creation_request') {
-        const aiProductCreationReview: AiProductCreationReviewDraft = {
-          draftPatch: result.draftPatch,
-          requestId: run.entityId,
-          storeId: run.storeId,
-          suggestionId: suggestion.id,
-        };
-        navigate('/app/todos', { state: { aiProductCreationReview } });
-        return;
-      }
-      await refreshDetail(run.id);
-      setMessage('已记录采纳，但当前流程没有可安全写入的草稿；正式数据未被修改。');
-    } catch (error) { setMessage(error instanceof Error ? error.message : '采纳 AI 建议失败。'); }
-    finally { setBusySuggestionId(null); }
+      await loadAll();
+    } catch (error) {
+      setCalibrationMessage(error instanceof Error ? error.message : `${storeName} 规则标定失败。`);
+    } finally {
+      setCalibratingStoreId(null);
+    }
   };
 
-  const retry = async (run: AiReviewRun) => {
-    if (!supabase) return;
-    try {
-      const next = await rerunAiReview(supabase, run.id);
-      if (expandedId === run.id && next.id) await refreshDetail(next.id);
-      else await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : '重新检查失败。'); }
-  };
+  return (
+    <PageShell
+      action={
+        <button aria-label="刷新配置" className="ui-icon-button" onClick={() => void loadAll()} type="button">
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+        </button>
+      }
+      backTo="/app/workbench"
+      contentGapClassName="gap-3"
+      eyebrow="门店运营系统 · 管理员"
+      title="AI 盘点分析"
+    >
+      <section className="rounded-xl border border-brand-200 bg-brand-50/70 p-3.5 text-xs leading-5 text-brand-950">
+        <b>货品盘点统计与异常诊断专用工作台</b>
+        <p className="mt-1 text-brand-900/80">
+          基础周期到货、单位换算、预估消耗、日均用量与异常预警全部由本地规则脚本零 Token 计算；大语言模型仅用于「点击单品卡片后的深入分析/追问」与「按周期低频标定销量合理区间」。
+        </p>
+      </section>
 
-  const skip = async (run: AiReviewRun) => {
-    if (!supabase) return;
-    try { await skipAiReview(supabase, run.id); await load(); }
-    catch (error) { setMessage(error instanceof Error ? error.message : '跳过等待失败。'); }
-  };
+      {phase === 'loading' ? <LoadingState label="正在加载 AI 盘点分析配置" /> : null}
+      {phase === 'error' ? <ErrorState message={errorMessage} onRetry={() => void loadAll()} /> : null}
 
-  return <PageShell eyebrow="门店运营系统 · 管理员试点" title="AI 质检中心" backTo="/app/workbench" contentGapClassName="gap-3">
-    <section className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm leading-6 text-violet-900">
-      <b>结构化数据试点</b><p>仅五道口和西直门，图片暂不参与检查。员工和店长看不到本页面；AI 只提供提醒，所有正式操作仍走原业务流程。</p>
-    </section>
-    <section className="ui-card p-3">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-bold text-slate-900">AI 自动分析</p>
-          <p className="mt-1 text-xs text-slate-500">关闭后自动分析不再调用模型 API；管理员仍可手动重新检查。</p>
-        </div>
-        <button
-          aria-pressed={aiPilot.settings?.autoRunEnabled === true}
-          className={`min-h-9 shrink-0 rounded-full px-3 text-xs font-bold ${aiPilot.settings?.autoRunEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'}`}
-          disabled={savingAuto || !aiPilot.settings}
-          onClick={() => void toggleAutoRun()}
-          type="button"
-        >{aiPilot.settings?.autoRunEnabled ? '已开启' : '已关闭'}</button>
+      {phase === 'ready' ? (
+        <>
+          {/* 1. API Key & Model Config */}
+          <SectionCard className="p-4">
+            <SectionHeader
+              action={
+                <StatusBadge tone={providerConfig?.apiKeyConfigured ? 'success' : 'warning'}>
+                  {providerConfig?.apiKeyConfigured ? `已配置 · 尾号 ${providerConfig.apiKeyLast4}` : '未配置 Key'}
+                </StatusBadge>
+              }
+              description="支持任意 OpenAI 兼容接口（如 DeepSeek、通义千问、OpenAI 等）。Key 仅存服务端受保护表，前端不回显明文。"
+              icon={KeyRound}
+              title="大模型 API Key 配置"
+            />
+
+            <div className="mt-3 space-y-2.5">
+              <label className="block text-xs font-semibold text-slate-600">
+                接口地址 Base URL
+                <input
+                  className="ui-input mt-1"
+                  onChange={(event) => setProviderForm((current) => ({ ...current, baseUrl: event.target.value }))}
+                  placeholder="https://api.deepseek.com"
+                  value={providerForm.baseUrl}
+                />
+              </label>
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="block text-xs font-semibold text-slate-600">
+                  API Key
+                  <input
+                    className="ui-input mt-1"
+                    onChange={(event) => setProviderForm((current) => ({ ...current, apiKey: event.target.value }))}
+                    placeholder={providerConfig?.apiKeyConfigured ? `已配置，尾号 ${providerConfig.apiKeyLast4}（留空保持不变）` : '请输入 API Key'}
+                    type="password"
+                    value={providerForm.apiKey}
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold text-slate-600">
+                  模型名称
+                  {modelOptions.length > 0 ? (
+                    <select
+                      className="ui-input mt-1 min-h-10 text-sm"
+                      onChange={(event) => setProviderForm((current) => ({ ...current, model: event.target.value }))}
+                      value={providerForm.model}
+                    >
+                      {modelOptions.map((model) => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="ui-input mt-1"
+                      onChange={(event) => setProviderForm((current) => ({ ...current, model: event.target.value }))}
+                      placeholder="例如 deepseek-chat"
+                      value={providerForm.model}
+                    />
+                  )}
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button className="ui-button-primary min-h-9 px-3.5 text-xs" disabled={savingProvider} onClick={() => void saveProvider()} type="button">
+                  {savingProvider ? '保存中…' : '保存 API 配置'}
+                </button>
+                <button className="ui-button-secondary min-h-9 px-3 text-xs" disabled={savingProvider || loadingModels} onClick={() => void fetchModels()} type="button">
+                  {loadingModels ? '获取中…' : '获取模型列表'}
+                </button>
+                {providerConfig?.apiKeyConfigured ? (
+                  <button className="ui-button-secondary min-h-9 border-red-200 px-3 text-xs text-red-700" disabled={savingProvider} onClick={() => void clearApiKey()} type="button">
+                    清除 Key
+                  </button>
+                ) : null}
+              </div>
+              {providerMessage ? <p className="text-xs font-medium text-brand-700">{providerMessage}</p> : null}
+            </div>
+          </SectionCard>
+
+          {/* 2. Feature Switches & Periodic Calibration Cycle */}
+          <SectionCard className="p-4">
+            <SectionHeader
+              description="所有开关即时生效。日常盘点统计与异常标注不消耗任何 Token。"
+              icon={Sliders}
+              title="盘点分析功能开关"
+            />
+
+            <div className="mt-3 divide-y divide-slate-100">
+              <ToggleRow
+                checked={settingsForm.anomaly_alerts_enabled}
+                description="管理员审阅盘点单及关联点货清单时，对消耗为负、疑单位填错或超出标定区间的货品进行红/橙色预警高亮（纯脚本，零 Token）。"
+                disabled={savingSettings}
+                label="盘点单异常颜色提醒"
+                onToggle={() => void persistSettings({ ...settingsForm, anomaly_alerts_enabled: !settingsForm.anomaly_alerts_enabled })}
+              />
+
+              <ToggleRow
+                checked={settingsForm.item_ai_analysis_enabled}
+                description="点击盘点单任意货品卡片后，支持按需调用 AI 仅分析该单品数据，并在对话框内继续追问、自动拉取历史盘点/到货/营收数据。"
+                disabled={savingSettings}
+                label="货品卡片 AI 深入分析与追问"
+                onToggle={() => void persistSettings({ ...settingsForm, item_ai_analysis_enabled: !settingsForm.item_ai_analysis_enabled })}
+              />
+
+              <ToggleRow
+                checked={settingsForm.periodic_calibration_enabled}
+                description="按设定盘点周期自动调用一次轻量 AI，根据各物料与门店营收的历史关系标定本地脚本的合理消耗区间（严格控频节约 Token）。"
+                disabled={savingSettings}
+                label="定期 AI 销量标定计算脚本"
+                onToggle={() => void persistSettings({ ...settingsForm, periodic_calibration_enabled: !settingsForm.periodic_calibration_enabled })}
+              />
+            </div>
+
+            <div className="mt-3 grid gap-2.5 rounded-xl bg-slate-50 p-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                自动标定周期（每隔几次盘点标定一次）
+                <input
+                  className="ui-input mt-1 bg-white"
+                  max={24}
+                  min={1}
+                  onChange={(event) => setSettingsForm((current) => ({ ...current, calibration_cycle_interval: Math.max(1, Math.min(24, Number(event.target.value) || 4)) }))}
+                  type="number"
+                  value={settingsForm.calibration_cycle_interval}
+                />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                最短标定间隔（天）
+                <input
+                  className="ui-input mt-1 bg-white"
+                  max={180}
+                  min={3}
+                  onChange={(event) => setSettingsForm((current) => ({ ...current, min_calibration_days: Math.max(3, Math.min(180, Number(event.target.value) || 14)) }))}
+                  type="number"
+                  value={settingsForm.min_calibration_days}
+                />
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
+                <p className="text-[11px] text-slate-500">
+                  建议每 4 个盘点周期（约 1 个月）标定一次，既保持销量相关性准确又显著节约 Token。
+                </p>
+                <button
+                  className="ui-button-secondary min-h-8 px-3 text-xs"
+                  disabled={savingSettings}
+                  onClick={() => void persistSettings(settingsForm)}
+                  type="button"
+                >
+                  {savingSettings ? '保存中…' : '保存周期参数'}
+                </button>
+              </div>
+            </div>
+            {settingsMessage ? <p className="mt-2 text-xs font-medium text-brand-700">{settingsMessage}</p> : null}
+          </SectionCard>
+
+          {/* 3. Store Calibration Status & Manual Trigger */}
+          <SectionCard className="p-4">
+            <SectionHeader
+              description="查看各门店当前规则脚本的标定覆盖情况与 Token 用量，可随时手动触发一次标定。"
+              icon={Sparkles}
+              title="门店异常诊断脚本标定"
+            />
+
+            {calibrationMessage ? (
+              <p className="mt-3 rounded-xl bg-brand-50 px-3 py-2 text-xs font-semibold text-brand-900">{calibrationMessage}</p>
+            ) : null}
+
+            <div className="mt-3 space-y-2.5">
+              {(overview?.stores ?? []).map((store) => (
+                <article className="rounded-xl border border-slate-200 bg-white p-3" key={store.store_id}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900">{store.store_name}</h3>
+                      <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                        已标定 {store.ai_benchmark_count} 项物料 · 距上次标定 {store.cycles_since_last} 次盘点 · 累计 {store.total_tokens_used} tokens
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        上次标定：{formatTime(store.last_calibrated_at)}
+                        {store.last_summary ? ` · ${store.last_summary}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      className="ui-button-primary min-h-9 shrink-0 px-3 text-xs"
+                      disabled={Boolean(calibratingStoreId) || !providerConfig?.apiKeyConfigured}
+                      onClick={() => void runManualCalibration(store.store_id, store.store_name)}
+                      type="button"
+                    >
+                      <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                      {calibratingStoreId === store.store_id ? '正在标定…' : '立即标定一次'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+              {(overview?.stores ?? []).length === 0 ? (
+                <p className="text-xs text-slate-500">当前账号暂无授权门店。</p>
+              ) : null}
+            </div>
+
+            {(overview?.recent_runs ?? []).length > 0 ? (
+              <div className="mt-4 border-t border-slate-100 pt-3">
+                <p className="text-xs font-bold text-slate-700">最近标定记录</p>
+                <ul className="mt-2 space-y-1.5 text-xs">
+                  {overview!.recent_runs.slice(0, 6).map((run) => (
+                    <li className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5" key={run.id}>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {run.status === 'succeeded'
+                          ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                          : <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />}
+                        <span className="truncate text-slate-700">
+                          {run.store_name} · {run.summary || (run.error_message ?? run.status)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
+                        {run.total_tokens ? `${run.total_tokens}t · ` : ''}{run.created_at.slice(5, 16).replace('T', ' ')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </SectionCard>
+        </>
+      ) : null}
+    </PageShell>
+  );
+}
+
+function ToggleRow({
+  checked,
+  description,
+  disabled,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  description: string;
+  disabled: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+      <div className="min-w-0">
+        <p className="text-sm font-bold text-slate-900">{label}</p>
+        <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>
       </div>
-
-      <label className="mt-3 block text-xs font-semibold text-slate-600">接口地址 Base URL
-        <input className="ui-input mt-1" onChange={(event) => setProviderForm((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://api.deepseek.com" value={providerForm.baseUrl} />
-      </label>
-
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        <label className="text-xs font-semibold text-slate-600">模型
-          <select className="ui-input mt-1 min-h-10 text-sm" onChange={(event) => setProviderForm((current) => ({ ...current, model: event.target.value }))} value={providerForm.model}>
-            {modelOptions.length === 0 ? <option value={providerForm.model}>{providerForm.model}</option> : modelOptions.map((model) => <option key={model} value={model}>{model}</option>)}
-          </select>
-        </label>
-        <label className="text-xs font-semibold text-slate-600">API Key
-          <input className="ui-input mt-1" onChange={(event) => setProviderForm((current) => ({ ...current, apiKey: event.target.value }))} placeholder={providerConfig?.apiKeyConfigured ? `已配置，尾号 ${providerConfig.apiKeyLast4}` : '请输入 API Key'} type="password" value={providerForm.apiKey} />
-        </label>
-      </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button className="ui-button-primary min-h-9 px-3 text-xs" disabled={savingProvider} onClick={() => void saveProvider()} type="button">保存 Key 与地址</button>
-        <button className="ui-button-secondary min-h-9 px-3 text-xs" disabled={savingProvider || loadingModels} onClick={() => void fetchModels()} type="button">{loadingModels ? '获取中…' : '获取模型列表'}</button>
-        {providerConfig?.apiKeyConfigured ? <button className="ui-button-secondary min-h-9 px-3 text-xs" disabled={savingProvider} onClick={() => void clearApiKey()} type="button">清除 Key</button> : null}
-        {providerMessage ? <span className="text-xs text-slate-500">{providerMessage}</span> : null}
-      </div>
-    </section>
-    <section className="ui-card p-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <label className="text-xs font-semibold text-slate-600">门店<select className="ui-input mt-1 min-h-10 text-sm" onChange={(event) => setStoreId(event.target.value)} value={storeId}><option value="">全部试点门店</option>{pilotStores.map((store) => <option key={store.storeId} value={store.storeId}>{store.storeName}</option>)}</select></label>
-        <label className="text-xs font-semibold text-slate-600">流程<select className="ui-input mt-1 min-h-10 text-sm" onChange={(event) => setWorkflow(event.target.value as AiWorkflow | '')} value={workflow}><option value="">全部流程</option>{Object.entries(workflowLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label className="text-xs font-semibold text-slate-600">风险<select className="ui-input mt-1 min-h-10 text-sm" onChange={(event) => setRisk(event.target.value as typeof risk)} value={risk}><option value="all">全部风险</option><option value="critical">高风险</option><option value="warning">需复核</option><option value="info">提示</option><option value="none">未发现异常</option></select></label>
-        <label className="text-xs font-semibold text-slate-600">状态<select className="ui-input mt-1 min-h-10 text-sm" onChange={(event) => setStatus(event.target.value as AiRunStatus | '')} value={status}><option value="">全部状态</option>{Object.entries(statusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      </div>
-      <div className="mt-3 flex items-center justify-between"><p className="text-xs text-slate-500">共 {total} 次检查，当前显示 {visibleRuns.length} 次</p><button aria-label="刷新 AI 质检记录" className="ui-icon-button" onClick={() => void load()} type="button"><RefreshCw className="h-4 w-4" /></button></div>
-    </section>
-    {aiPilot.loading ? <section className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">正在加载数据库中的 AI 试点范围…</section> : null}
-    {aiPilot.error ? <section className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">AI 试点范围暂时不可用：{aiPilot.error}</section> : null}
-    {message ? <section className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</section> : null}
-    {phase === 'loading' ? <LoadingState label="正在加载 AI 质检记录" /> : null}
-    {phase === 'error' ? <ErrorState message={message} onRetry={() => void load()} /> : null}
-    {phase === 'ready' && visibleRuns.length === 0 ? <EmptyState icon={Bot} title="暂无 AI 质检记录" description="试点门店产生新的结构化业务记录后，会自动在这里显示。" /> : null}
-    {phase === 'ready' ? <section className="space-y-3">{visibleRuns.map((run) => <article className="ui-card p-4" key={run.id}>
-      <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold text-violet-700">{run.storeName} · {workflowLabel[run.workflow]}</p><h2 className="mt-1 font-bold text-slate-900">{run.summary}</h2><p className="mt-1 text-xs text-slate-500">{formatTime(run.createdAt)} · {run.suggestionCount} 条建议</p></div><StatusBadge tone={run.status === 'failed' || run.maxSeverity === 'critical' ? 'danger' : run.maxSeverity === 'warning' ? 'warning' : run.status === 'completed' ? 'success' : 'neutral'}>{run.maxSeverity === 'critical' ? '高风险' : statusLabel[run.status]}</StatusBadge></div>
-      <div className="mt-3 flex flex-wrap gap-2"><button className="ui-button-secondary min-h-9 px-3 text-xs" onClick={() => void openDetail(run)} type="button">{expandedId === run.id ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}{expandedId === run.id ? '收起建议' : '查看建议'}</button><Link className="ui-button-secondary min-h-9 px-3 text-xs" to={businessHref(run)}><ExternalLink className="h-4 w-4" />打开业务详情</Link>{['queued', 'running'].includes(run.status) ? <button className="ui-button-secondary min-h-9 px-3 text-xs" onClick={() => void skip(run)} type="button"><SkipForward className="h-4 w-4" />跳过等待</button> : null}{['failed', 'skipped', 'stale'].includes(run.status) ? <button className="ui-button-secondary min-h-9 px-3 text-xs" onClick={() => void retry(run)} type="button"><RefreshCw className="h-4 w-4" />重新检查</button> : null}</div>
-      {expandedId === run.id ? <div className="mt-3 border-t border-slate-100 pt-3">{detailState === 'loading' ? <p className="text-sm text-slate-500">正在加载建议…</p> : null}{detailState === 'error' ? <p className="text-sm text-red-700">建议加载失败，可收起后重试。</p> : null}{detail?.run.id === run.id && detail.suggestions.length === 0 ? <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">本次检查没有发现明显异常。</p> : null}{detail?.run.id === run.id ? <div className="space-y-2">{detail.suggestions.map((suggestion) => {
-        const adoptable = canAdoptSuggestion(run.workflow, suggestion);
-        const opensExistingProduct = Boolean(existingProductIdFromSuggestion(suggestion)
-          && (run.workflow === 'product' || run.workflow === 'product_creation_request'));
-        return <AiSuggestionCard
-          actionUnavailableReason={!adoptable ? '此建议无法安全映射到现有草稿，请打开业务详情人工处理。' : undefined}
-          allowModify={!opensExistingProduct}
-          busy={busySuggestionId === suggestion.id}
-          key={suggestion.id}
-          onApply={adoptable ? (modified) => void adopt(suggestion, modified) : undefined}
-          onIgnore={() => void ignore(suggestion)}
-          primaryAction={opensExistingProduct ? 'open' : 'apply'}
-          primaryLabel={opensExistingProduct
-            ? run.workflow === 'product_creation_request' ? '仅查看已有货品（申请仍待处理）' : '仅打开已有货品'
-            : run.workflow === 'arrival_report'
-              ? '带入更正草稿'
-              : ['inventory', 'order', 'v2_task'].includes(run.workflow)
-                ? '创建复核任务草稿'
-                : run.workflow === 'product_creation_request'
-                  ? '带入审核草稿'
-                  : '带入货品草稿'}
-          suggestion={suggestion}
-        />;
-      })}</div> : null}</div> : null}
-    </article>)}</section> : null}
-  </PageShell>;
+      <button
+        aria-pressed={checked}
+        className={`mt-0.5 min-h-8 shrink-0 rounded-full px-3 text-xs font-bold transition ${checked ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'}`}
+        disabled={disabled}
+        onClick={onToggle}
+        type="button"
+      >
+        {checked ? '已开启' : '已关闭'}
+      </button>
+    </div>
+  );
 }

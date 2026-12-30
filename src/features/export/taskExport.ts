@@ -2,6 +2,9 @@ import * as XLSX from 'xlsx';
 
 import type { Database } from '../../types/database';
 import type { TaskType } from '../../types/domain';
+import type { InventoryItemInsight } from '../inventory-analytics/useInventoryPeriodInsights';
+import { formatCompactArrivalText } from '../../services/inventory-analytics.service';
+import { formatCompactQty } from '../inventory-analytics/unitConversion';
 import { asProductSnapshot, type TaskItemRow } from '../tasks/taskCalculations';
 
 type TaskRow = Database['public']['Tables']['tasks']['Row'];
@@ -14,6 +17,7 @@ interface StoreExportInfo {
 
 export interface TaskExportInput {
   feedback?: ProductFeedbackRow[];
+  insightsByItemId?: Record<string, InventoryItemInsight>;
   items: TaskItemRow[];
   store: StoreExportInfo;
   task: TaskRow;
@@ -73,8 +77,9 @@ export const makeTaskFilename = (task: TaskRow, store: StoreExportInfo) => {
   return `${storeName}-${typeName}-${time}.xlsx`;
 };
 
-export const buildTaskWorkbook = ({ feedback, items, store, task }: TaskExportInput) => {
+export const buildTaskWorkbook = ({ feedback, insightsByItemId, items, store, task }: TaskExportInput) => {
   const typeName = taskTypeLabel[task.task_type];
+  const includeInsights = task.task_type === 'inventory' && Boolean(insightsByItemId && Object.keys(insightsByItemId).length > 0);
   const submittedAt = task.submitted_at ?? new Date().toISOString();
   const exportAt = new Date().toISOString();
 
@@ -90,10 +95,38 @@ export const buildTaskWorkbook = ({ feedback, items, store, task }: TaskExportIn
     ['已处理数量', items.filter((item) => item.status !== 'pending' || item.quantity !== null).length],
   ];
 
+  const headerRow = includeInsights
+    ? ['序号', '货品名称', '规格', '单位', '上次盘点', '周期到货', '本期数量', '预估消耗', '日均消耗', '预计可用天数', '异常诊断', '状态', '临时货品', '备注', '维护反馈']
+    : ['序号', '货品名称', '规格', '单位', '数量', '状态', '临时货品', '备注', '维护反馈'];
+
   const itemRows = [
-    ['序号', '货品名称', '规格', '单位', '数量', '状态', '临时货品', '备注', '维护反馈'],
+    headerRow,
     ...items.map((item, index) => {
       const snapshot = asProductSnapshot(item.product_snapshot);
+      if (includeInsights) {
+        const insight = insightsByItemId?.[item.id];
+        const stats = insight?.stats;
+        const diag = insight?.diagnosis;
+        return [
+          index + 1,
+          snapshot.name,
+          snapshot.spec,
+          snapshot.count_unit,
+          stats?.prevCount
+            ? (stats.prevCount.converted ? stats.prevCount.convertedQuantity : `${stats.prevCount.rawQuantity}${stats.prevCount.rawUnit}`)
+            : '',
+          stats ? formatCompactArrivalText(stats) : '',
+          item.status === 'no_order_needed' ? '' : item.quantity ?? '',
+          stats?.estimatedConsumption ?? '',
+          stats?.dailyConsumption ?? '',
+          stats?.estimatedDaysLeft !== null && stats?.estimatedDaysLeft !== undefined ? `${formatCompactQty(stats.estimatedDaysLeft, 1)}天` : '',
+          diag?.primaryShortLabel ?? '正常',
+          statusLabel[item.status],
+          item.is_extra_item ? '是' : '否',
+          item.staff_note ?? '',
+          feedbackSummary(feedback, item.id),
+        ];
+      }
       return [
         index + 1,
         snapshot.name,

@@ -3,15 +3,17 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuth } from '../features/auth/AuthContext';
+import { invalidateQueryCache } from '../lib/queryCache';
 import { loadAdminOperationOverview } from '../services/admin-operation-overview.service';
 import { loadNotifications, markNotificationRead, type UserNotification } from '../services/notifications.service';
 import { loadAdminPayrollEstimates } from '../services/payroll.service';
 import { loadPayrollStatistics } from '../services/payroll-statistics.service';
+import { loadPublicScheduleBoard } from '../services/schedule-board.service';
 import { loadStoreClosures } from '../services/store-business.service';
 import { loadTodoSummary } from '../services/todo.service';
 import { loadV2Analytics } from '../services/v2-analytics.service';
 import { loadNotices } from '../services/v2-content.service';
-import { loadV2Tasks } from '../services/v2-tasks.service';
+import { loadV2Tasks, type V2TaskListRow } from '../services/v2-tasks.service';
 import { DashboardPage } from './DashboardPage';
 
 vi.mock('../features/auth/AuthContext', () => ({ useAuth: vi.fn() }));
@@ -23,6 +25,7 @@ vi.mock('../services/notifications.service', () => ({
 vi.mock('../services/admin-operation-overview.service', () => ({ loadAdminOperationOverview: vi.fn() }));
 vi.mock('../services/payroll.service', () => ({ loadAdminPayrollEstimates: vi.fn() }));
 vi.mock('../services/payroll-statistics.service', () => ({ loadPayrollStatistics: vi.fn() }));
+vi.mock('../services/schedule-board.service', () => ({ loadPublicScheduleBoard: vi.fn() }));
 vi.mock('../services/store-business.service', async (importOriginal) => {
   const original = await importOriginal<typeof import('../services/store-business.service')>();
   return { ...original, loadStoreClosures: vi.fn() };
@@ -179,6 +182,7 @@ describe('DashboardPage administrator operation overview', () => {
 describe('DashboardPage notification unread count', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    invalidateQueryCache('');
     vi.mocked(useAuth).mockReturnValue({
       availableStores: [{ id: 'store-1', name: '测试门店' }],
       profile: { display_name: '测试员工', id: 'profile-1', role: 'staff' },
@@ -192,6 +196,16 @@ describe('DashboardPage notification unread count', () => {
       notification('notification-2', '第二条通知'),
       notification('notification-3', '第三条通知'),
     ]);
+    vi.mocked(loadPublicScheduleBoard).mockResolvedValue({
+      days: [],
+      fromDate: '2027-01-01',
+      lastSyncedAt: '2027-01-01T00:00:00Z',
+      members: [],
+      selectedStoreId: 'store-1',
+      stores: [{ id: 'store-1', isOperating: true, name: '测试门店' }],
+      toDate: '2027-01-06',
+      today: '2027-01-01',
+    });
     vi.mocked(loadV2Tasks).mockResolvedValue([]);
     vi.mocked(loadTodoSummary).mockResolvedValue({ count: 0, managerPenalties: 0, payrollConfirmations: 0, noticeAcknowledgements: 0, productCreationRequests: 0, productFeedback: 0, tasks: 0, overtime: 0, attendanceCorrections: 0, arrivalCorrections: 0, payrollPayslips: 0 });
     vi.mocked(markNotificationRead).mockReturnValue(new Promise(() => undefined));
@@ -232,5 +246,103 @@ describe('DashboardPage notification unread count', () => {
     expect(await screen.findByText('未读 0 条')).toBeInTheDocument();
     expect(screen.queryByText('未读', { selector: 'span' })).not.toBeInTheDocument();
     expect(screen.queryByText('未展示的第四条通知')).not.toBeInTheDocument();
+  });
+
+  it('renders personal 6-day schedule above recent tasks, hides task subtitle, and highlights overdue tasks in red', async () => {
+    vi.mocked(loadPublicScheduleBoard).mockResolvedValue({
+      days: [
+        { date: '2027-01-01', entries: [{ employeeName: '测试员工', isRest: false, shiftName: '早班A' }, { employeeName: '其他员工', isRest: false, shiftName: '晚班D' }] },
+        { date: '2027-01-02', entries: [{ employeeName: '测试员工', isRest: true, shiftName: '休息' }] },
+        { date: '2027-01-03', entries: [{ employeeName: '测试员工', isRest: false, shiftName: '中班B' }] },
+        { date: '2027-01-04', entries: [{ employeeName: '其他员工', isRest: false, shiftName: '早班A' }] },
+        { date: '2027-01-05', entries: [] },
+        { date: '2027-01-06', entries: [{ employeeName: '测试员工', isRest: false, shiftName: '晚班D' }] },
+      ],
+      fromDate: '2027-01-01',
+      lastSyncedAt: '2027-01-01T00:00:00Z',
+      members: [{ employeeName: '测试员工', groupName: '测试组' }],
+      selectedStoreId: 'store-1',
+      stores: [{ id: 'store-1', isOperating: true, name: '测试门店' }],
+      toDate: '2027-01-06',
+      today: '2027-01-01',
+    });
+
+    const pastIso = new Date(Date.now() - 3_600_000).toISOString();
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    vi.mocked(loadV2Tasks).mockResolvedValue([
+      {
+        assigned_role: null,
+        assigned_user_id: 'profile-1',
+        created_at: pastIso,
+        created_by: 'admin-1',
+        due_at: pastIso,
+        id: 'task-overdue',
+        inventory_session_id: null,
+        is_recurring_instance: false,
+        name: '冷柜清洁检查',
+        period_key: null,
+        recurrence_rule_id: null,
+        review_note: null,
+        reviewed_at: null,
+        reviewed_by: null,
+        status: 'pending',
+        store_id: 'store-1',
+        submitted_at: null,
+        submitted_by: null,
+        template_id: 'tpl-1',
+        updated_at: pastIso,
+      } as unknown as V2TaskListRow,
+      {
+        assigned_role: null,
+        assigned_user_id: 'profile-1',
+        created_at: pastIso,
+        created_by: 'admin-1',
+        due_at: futureIso,
+        id: 'task-upcoming',
+        inventory_session_id: null,
+        is_recurring_instance: false,
+        name: '晚班交接盘点',
+        period_key: null,
+        recurrence_rule_id: null,
+        review_note: null,
+        reviewed_at: null,
+        reviewed_by: null,
+        status: 'pending',
+        store_id: 'store-1',
+        submitted_at: null,
+        submitted_by: null,
+        template_id: 'tpl-2',
+        updated_at: pastIso,
+      } as unknown as V2TaskListRow,
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/app']} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+        <DashboardPage />
+      </MemoryRouter>,
+    );
+
+    const scheduleHeading = await screen.findByRole('heading', { name: '排班计划' });
+    const tasksHeading = screen.getByRole('heading', { name: '近期任务' });
+    expect(scheduleHeading.compareDocumentPosition(tasksHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const scheduleGrid = screen.getByLabelText('本人未来6天排班计划');
+    expect(scheduleGrid.children).toHaveLength(6);
+    expect(scheduleGrid.className).toContain('grid-cols-3');
+    expect(within(scheduleGrid).getByText('早班A')).toBeInTheDocument();
+    expect(within(scheduleGrid).getByText('休息')).toBeInTheDocument();
+    expect(within(scheduleGrid).getByText('中班B')).toBeInTheDocument();
+    expect(within(scheduleGrid).getByText('未排班')).toBeInTheDocument();
+    expect(within(scheduleGrid).getByText('还未排班')).toBeInTheDocument();
+    expect(within(scheduleGrid).getByText('晚班D')).toBeInTheDocument();
+
+    expect(screen.queryByText('只展示即将截止或需要整改的任务。')).not.toBeInTheDocument();
+
+    const overdueLink = screen.getByRole('link', { name: /冷柜清洁检查/ });
+    expect(overdueLink.className).toContain('border-l-red-500');
+    expect(within(overdueLink).getByText('已逾期')).toBeInTheDocument();
+
+    const upcomingLink = screen.getByRole('link', { name: /晚班交接盘点/ });
+    expect(within(upcomingLink).getByText('待完成')).toBeInTheDocument();
   });
 });

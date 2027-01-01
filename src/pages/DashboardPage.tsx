@@ -1,18 +1,20 @@
-import { Bell, CalendarClock, ChevronRight, CircleDollarSign, ClipboardList, Clock3, ListTodo, LogOut, RefreshCw, Store, X } from 'lucide-react';
+import { Bell, CalendarClock, CalendarDays, ChevronRight, CircleDollarSign, ClipboardList, Clock3, ListTodo, LogOut, RefreshCw, Store, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { IconButton } from '../components/ui/Actions';
 import { FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
-import { MetricCard, SectionCard, SectionHeader } from '../components/ui/Surface';
+import { SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { AdminOperationBoard } from '../features/dashboard/AdminOperationBoard';
 import { formatMoney, todayInChina, type PayrollEstimate } from '../features/payroll/model';
-import { v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
+import { formatV2TaskDueAt, getV2TaskDisplayStatus, isV2TaskOverdue, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
+import { useTaskDeadlineClock } from '../features/v2-tasks/useTaskDeadlineClock';
 import { fetchWithCache, getCachedQuery, invalidateQueryCache, todoSummaryCacheKey } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
 import { loadNotifications, markNotificationRead, type UserNotification } from '../services/notifications.service';
 import { loadMyPayrollEstimate } from '../services/payroll.service';
+import { loadPublicScheduleBoard, type PublicScheduleBoard } from '../services/schedule-board.service';
 import { loadTodoSummary, type TodoSummary } from '../services/todo.service';
 import { loadNotices, type NoticeListItem } from '../services/v2-content.service';
 import { loadV2Tasks, type V2TaskListRow } from '../services/v2-tasks.service';
@@ -47,16 +49,145 @@ interface StaffHomeSnapshot {
   notices: NoticeListItem[];
   notifications: UserNotification[];
   partTimePayroll: PayrollEstimate | null;
+  scheduleBoard: PublicScheduleBoard | null;
   summary: TodoSummary;
   tasks: V2TaskListRow[];
 }
 
+interface PersonalScheduleTile {
+  date: string;
+  dateLabel: string;
+  fullLabel: string;
+  isToday: boolean;
+  shiftLabel: string;
+  tileClass: string;
+  shiftClass: string;
+  weekday: string;
+}
+
 const STAFF_HOME_STALE_MS = 25_000;
 const STAFF_HOME_FOCUS_COOLDOWN_MS = 10_000;
+const PERSONAL_SCHEDULE_DAYS = 6;
+
+const normalizePersonName = (value: string | null | undefined) => (
+  (value ?? '').trim().replace(/\s+/g, '').toLowerCase()
+);
+
+const addIsoDays = (isoDate: string, delta: number) => {
+  const base = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(base)) return isoDate;
+  return new Date(base + delta * 86_400_000).toISOString().slice(0, 10);
+};
+
+const getPersonalShiftStyle = (shiftName: string | null, isRest: boolean) => {
+  if (!shiftName) {
+    return {
+      shiftClass: 'text-slate-400 font-medium',
+      tileClass: 'border-dashed border-slate-200 bg-slate-50/60',
+    };
+  }
+  if (isRest || shiftName === '休息') {
+    return {
+      shiftClass: 'text-slate-500 font-semibold',
+      tileClass: 'border-slate-200/80 bg-slate-50/90',
+    };
+  }
+  const normalized = shiftName.trim().toUpperCase();
+  if (normalized.startsWith('A') || shiftName.includes('早')) {
+    return {
+      shiftClass: 'text-emerald-800 font-bold',
+      tileClass: 'border-emerald-200/80 bg-emerald-50/55',
+    };
+  }
+  if (normalized.startsWith('B') || shiftName.includes('中')) {
+    return {
+      shiftClass: 'text-sky-800 font-bold',
+      tileClass: 'border-sky-200/80 bg-sky-50/55',
+    };
+  }
+  if (normalized.startsWith('C')) {
+    return {
+      shiftClass: 'text-indigo-800 font-bold',
+      tileClass: 'border-indigo-200/80 bg-indigo-50/55',
+    };
+  }
+  if (normalized.startsWith('D') || shiftName.includes('晚')) {
+    return {
+      shiftClass: 'text-amber-900 font-bold',
+      tileClass: 'border-amber-200/80 bg-amber-50/60',
+    };
+  }
+  if (shiftName.includes('兼职')) {
+    return {
+      shiftClass: 'text-purple-800 font-bold',
+      tileClass: 'border-purple-200/80 bg-purple-50/55',
+    };
+  }
+  return {
+    shiftClass: 'text-brand-800 font-bold',
+    tileClass: 'border-brand-200/80 bg-brand-50/55',
+  };
+};
+
+const buildPersonalScheduleTiles = (
+  board: PublicScheduleBoard | null,
+  displayName: string | null | undefined,
+): PersonalScheduleTile[] => {
+  const today = board?.today || todayInChina();
+  const selfName = normalizePersonName(displayName);
+  const dayMap = new Map((board?.days ?? []).map((day) => [day.date, day]));
+
+  return Array.from({ length: PERSONAL_SCHEDULE_DAYS }, (_, index) => {
+    const isoDate = addIsoDays(today, index);
+    const dateObj = new Date(`${isoDate}T12:00:00+08:00`);
+    const weekday = Number.isNaN(dateObj.getTime())
+      ? ''
+      : new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', weekday: 'short' }).format(dateObj);
+    const [, month, day] = isoDate.split('-');
+    const shortDate = `${Number(month)}/${Number(day)}`;
+    const dateLabel = index === 0 ? '今天' : index === 1 ? '明天' : shortDate;
+    const fullLabel = `${Number(month)}月${Number(day)}日 ${weekday}`;
+
+    const dayData = dayMap.get(isoDate);
+    const matchedEntry = selfName
+      ? dayData?.entries.find((entry) => normalizePersonName(entry.employeeName) === selfName)
+      : undefined;
+
+    if (matchedEntry) {
+      const isRest = matchedEntry.isRest || matchedEntry.shiftName === '休息';
+      const shiftLabel = isRest ? '休息' : matchedEntry.shiftName;
+      const style = getPersonalShiftStyle(shiftLabel, isRest);
+      return {
+        date: isoDate,
+        dateLabel,
+        fullLabel,
+        isToday: index === 0,
+        shiftClass: style.shiftClass,
+        shiftLabel,
+        tileClass: style.tileClass,
+        weekday,
+      };
+    }
+
+    const emptyLabel = !dayData || dayData.entries.length === 0 ? '还未排班' : '未排班';
+    const style = getPersonalShiftStyle(null, false);
+    return {
+      date: isoDate,
+      dateLabel,
+      fullLabel,
+      isToday: index === 0,
+      shiftClass: style.shiftClass,
+      shiftLabel: emptyLabel,
+      tileClass: style.tileClass,
+      weekday,
+    };
+  });
+};
 
 function StaffDashboard() {
   const auth = useAuth();
   const navigate = useNavigate();
+  const deadlineNow = useTaskDeadlineClock();
   const todayLabel = useMemo(() => formatTodayLabel(), []);
   const storeIds = useMemo(() => auth.availableStores.map((store) => store.id), [auth.availableStores]);
   const homeCacheKey = auth.profile ? `staff-home:${auth.profile.id}:${auth.store?.id ?? 'none'}` : '';
@@ -76,6 +207,7 @@ function StaffDashboard() {
   const [tasks, setTasks] = useState<V2TaskListRow[]>(() => cachedHome?.tasks ?? []);
   const [summary, setSummary] = useState<TodoSummary | null>(() => cachedHome?.summary ?? null);
   const [partTimePayroll, setPartTimePayroll] = useState<PayrollEstimate | null>(() => cachedHome?.partTimePayroll ?? null);
+  const [scheduleBoard, setScheduleBoard] = useState<PublicScheduleBoard | null>(() => cachedHome?.scheduleBoard ?? null);
   const [initialLoading, setInitialLoading] = useState(() => !cachedHome);
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -93,7 +225,7 @@ function StaffDashboard() {
       const snapshot = await fetchWithCache<StaffHomeSnapshot>(
         homeCacheKey,
         async () => {
-          const [nextNotices, nextNotifications, nextTasks, nextSummary, nextPartTimePayroll] = await Promise.all([
+          const [nextNotices, nextNotifications, nextTasks, nextSummary, nextPartTimePayroll, nextScheduleBoard] = await Promise.all([
             loadNotices(supabase!),
             loadNotifications(supabase!),
             loadV2Tasks(supabase!, auth.store?.id),
@@ -109,14 +241,25 @@ function StaffDashboard() {
               { force, staleTimeMs: 20_000 },
             ),
             auth.profile!.employment_type === 'part_time' ? loadMyPayrollEstimate(supabase!, auth.profile!.id, todayInChina()) : Promise.resolve(null),
+            loadPublicScheduleBoard(supabase!, { days: PERSONAL_SCHEDULE_DAYS, storeId: auth.store?.id }).catch(() => null),
           ]);
           const now = Date.now();
+          const pendingTasks = nextTasks
+            .filter((task) => ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status))
+            .sort((a, b) => {
+              const aUrgent = isV2TaskOverdue(a, now) || a.status === 'rejected' ? 0 : 1;
+              const bUrgent = isV2TaskOverdue(b, now) || b.status === 'rejected' ? 0 : 1;
+              if (aUrgent !== bUrgent) return aUrgent - bUrgent;
+              return new Date(a.due_at).getTime() - new Date(b.due_at).getTime();
+            })
+            .slice(0, 3);
           return {
             notices: nextNotices.filter((notice) => notice.status === 'published' && !notice.isRead && (!notice.expires_at || new Date(notice.expires_at).getTime() > now)),
             notifications: nextNotifications,
             partTimePayroll: nextPartTimePayroll,
+            scheduleBoard: nextScheduleBoard,
             summary: nextSummary,
-            tasks: nextTasks.filter((task) => ['pending', 'in_progress', 'rejected', 'overdue'].includes(task.status)).slice(0, 3),
+            tasks: pendingTasks,
           };
         },
         { force, staleTimeMs: STAFF_HOME_STALE_MS },
@@ -127,6 +270,7 @@ function StaffDashboard() {
       setTasks(snapshot.tasks);
       setSummary(snapshot.summary);
       setPartTimePayroll(snapshot.partTimePayroll);
+      setScheduleBoard(snapshot.scheduleBoard);
       setMessage(null);
       setInitialLoading(false);
     } catch (error) {
@@ -193,6 +337,10 @@ function StaffDashboard() {
   const visibleNotifications = notifications.slice(0, 3);
   const visibleUnreadNotificationCount = visibleNotifications.filter((notification) => !notification.is_read).length;
   const visibleTickerNotices = notices.filter((notice) => notice.id !== dismissedNoticeId);
+  const personalScheduleTiles = useMemo(
+    () => buildPersonalScheduleTiles(scheduleBoard, auth.profile?.display_name),
+    [auth.profile?.display_name, scheduleBoard],
+  );
   const dismissTicker = () => {
     const id = visibleTickerNotices[0]?.id;
     if (!id) return;
@@ -201,96 +349,201 @@ function StaffDashboard() {
   };
 
   const roleText = auth.profile?.employment_type === 'part_time' ? '兼职员工' : auth.profile?.role === 'manager' ? '店长' : '员工';
+  const todoCount = summary?.count ?? 0;
 
   return (
-    <section className="app-page-min-height bg-canvas px-4 pb-8 pt-4 sm:px-6 lg:px-8">
-      <div className="mx-auto flex max-w-5xl flex-col gap-3.5">
-        <header className="ui-card relative overflow-hidden p-4 sm:p-5">
+    <section className="app-page-min-height bg-canvas px-3 pb-6 pt-2.5 sm:px-6 sm:pb-8 sm:pt-4 lg:px-8">
+      <div className="mx-auto flex max-w-5xl flex-col gap-2 sm:gap-3">
+        <header className="ui-card relative overflow-hidden px-3 py-2.5 sm:px-4 sm:py-3.5">
           <div aria-hidden="true" className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-700 via-brand-500 to-emerald-400" />
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="inline-flex items-center gap-1 text-xs font-bold tracking-wide text-brand-700">
-                  <Store aria-hidden="true" className="h-3.5 w-3.5" />
-                  门店运营系统 · 当前门店
-                </p>
-                <span className="text-xs text-slate-400">{todayLabel}</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {auth.availableStores.length > 1 ? (
+                  <select aria-label="切换当前门店" className="ui-input !h-8 !min-h-0 max-w-[11rem] !px-2 !py-0.5 text-sm font-bold sm:max-w-xs sm:text-base" disabled={switching} onChange={(event) => void changeStore(event.target.value)} value={auth.store?.id ?? ''}>
+                    {auth.availableStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+                  </select>
+                ) : (
+                  <h1 className="truncate text-base font-bold tracking-tight text-slate-900 sm:text-xl">{auth.store?.name ?? '未绑定门店'}</h1>
+                )}
+                <StatusBadge className="!px-2 !py-0 text-[11px]" tone="success">{roleText}</StatusBadge>
+                <span className="truncate text-xs font-medium text-slate-600 sm:text-sm">{auth.profile?.display_name ?? auth.user?.email}</span>
               </div>
-              {auth.availableStores.length > 1 ? (
-                <select aria-label="切换当前门店" className="ui-input mt-2 max-w-md text-lg font-bold" disabled={switching} onChange={(event) => void changeStore(event.target.value)} value={auth.store?.id ?? ''}>
-                  {auth.availableStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
-                </select>
-              ) : <h1 className="mt-1.5 break-words text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">{auth.store?.name ?? '未绑定门店'}</h1>}
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <StatusBadge tone="success">{roleText}</StatusBadge>
-                <span className="text-sm font-medium text-slate-600">{auth.profile?.display_name ?? auth.user?.email}</span>
-              </div>
+              <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-400 sm:text-xs">
+                <Store aria-hidden="true" className="h-3 w-3 shrink-0 text-brand-600" />
+                <span className="truncate">{todayLabel}</span>
+              </p>
             </div>
-            <IconButton aria-label="退出登录" onClick={() => void auth.signOut()}><LogOut className="h-5 w-5" /></IconButton>
+            <IconButton aria-label="退出登录" className="!h-9 !w-9 shrink-0" onClick={() => void auth.signOut()}><LogOut className="h-4 w-4 sm:h-5 sm:w-5" /></IconButton>
           </div>
         </header>
 
         {visibleTickerNotices.length ? (
-          <div className="notice-ticker flex min-h-11 items-center gap-1 overflow-hidden rounded-2xl border border-brand-700 bg-gradient-to-r from-brand-700 to-brand-600 pl-3.5 text-sm font-semibold text-white shadow-sm">
-            <Link className="flex min-w-0 flex-1 items-center gap-2" to="/app/notices"><Bell className="h-4 w-4 shrink-0" /><span className="notice-ticker-text">未读公告：{visibleTickerNotices.map((notice) => notice.title).join('　·　')}</span><ChevronRight className="ml-auto h-4 w-4 shrink-0" /></Link>
-            <button aria-label="暂时关闭当前公告提示" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-white/10" onClick={dismissTicker} type="button"><X className="h-4 w-4" /></button>
+          <div className="notice-ticker flex min-h-9 items-center gap-1 overflow-hidden rounded-xl border border-brand-700 bg-gradient-to-r from-brand-700 to-brand-600 pl-3 text-xs font-semibold text-white shadow-sm sm:min-h-10 sm:text-sm">
+            <Link className="flex min-w-0 flex-1 items-center gap-1.5" to="/app/notices"><Bell className="h-3.5 w-3.5 shrink-0" /><span className="notice-ticker-text">未读公告：{visibleTickerNotices.map((notice) => notice.title).join('　·　')}</span><ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0" /></Link>
+            <button aria-label="暂时关闭当前公告提示" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-white/10" onClick={dismissTicker} type="button"><X className="h-3.5 w-3.5" /></button>
           </div>
         ) : null}
 
         {message ? <FeedbackBanner tone="danger">{message}</FeedbackBanner> : null}
 
         {auth.profile?.employment_type === 'part_time' ? (
-          <section className="grid grid-cols-2 gap-2.5">
-            <MetricCard icon={CalendarClock} label="本月兼职工时" note="仅统计已审批工时" tone="brand" to="/app/overtime?tab=records" value={partTimePayroll ? `${partTimePayroll.partTimeHours} 小时` : '—'} />
-            <MetricCard icon={CircleDollarSign} label="本月累计薪资" note="已扣预计个税" tone="brand" to="/app/payroll" value={partTimePayroll ? formatMoney(partTimePayroll.estimatedNetPayable ?? partTimePayroll.knownEstimatedNetPayable ?? partTimePayroll.accruedPartTimeWage) : '—'} />
+          <section className="grid grid-cols-2 gap-2">
+            <Link className="ui-card ui-interactive flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5" to="/app/overtime?tab=records">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700"><CalendarClock aria-hidden="true" className="h-3.5 w-3.5" /></span>
+                <div className="min-w-0">
+                  <p className="truncate text-[11px] font-semibold text-slate-500">本月兼职工时</p>
+                  <p className="truncate text-sm font-extrabold text-brand-700 tabular-nums">{partTimePayroll ? `${partTimePayroll.partTimeHours} 小时` : '—'}</p>
+                </div>
+              </div>
+            </Link>
+            <Link className="ui-card ui-interactive flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5" to="/app/payroll">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700"><CircleDollarSign aria-hidden="true" className="h-3.5 w-3.5" /></span>
+                <div className="min-w-0">
+                  <p className="truncate text-[11px] font-semibold text-slate-500">本月累计薪资</p>
+                  <p className="truncate text-sm font-extrabold text-brand-700 tabular-nums">{partTimePayroll ? formatMoney(partTimePayroll.estimatedNetPayable ?? partTimePayroll.knownEstimatedNetPayable ?? partTimePayroll.accruedPartTimeWage) : '—'}</p>
+                </div>
+              </div>
+            </Link>
           </section>
         ) : null}
 
-        <section className="grid grid-cols-2 gap-2.5">
-          <MetricCard icon={ListTodo} label="今日待办" note="任务及需确认公告" tone={(summary?.count ?? 0) > 0 ? 'warning' : 'brand'} to="/app/todos" value={summary?.count ?? '—'} />
-          {auth.profile?.employment_type === 'part_time'
-            ? <MetricCard icon={CalendarClock} label="工时填报" note="快速提交本次兼职工时" tone="info" to="/app/overtime?tab=submit" value="填报" />
-            : <MetricCard icon={ClipboardList} label="工作台" note="点货、订货、到货与任务" tone="info" to="/app/workbench" value="进入" />}
+        <section className="grid grid-cols-2 gap-2">
+          <Link className="ui-card ui-interactive flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5" to="/app/todos">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${todoCount > 0 ? 'bg-amber-50 text-amber-800' : 'bg-brand-50 text-brand-700'}`}>
+                <ListTodo aria-hidden="true" className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-slate-900 sm:text-sm">今日待办</p>
+                <p className="truncate text-[10px] text-slate-400">任务及需确认公告</p>
+              </div>
+            </div>
+            <span className={`shrink-0 text-lg font-extrabold leading-none tabular-nums sm:text-xl ${todoCount > 0 ? 'text-amber-700' : 'text-brand-700'}`}>{summary ? summary.count : '—'}</span>
+          </Link>
+          {auth.profile?.employment_type === 'part_time' ? (
+            <Link className="ui-card ui-interactive flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5" to="/app/overtime?tab=submit">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                  <CalendarClock aria-hidden="true" className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-bold text-slate-900 sm:text-sm">工时填报</p>
+                  <p className="truncate text-[10px] text-slate-400">快速提交兼职工时</p>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center text-xs font-bold text-sky-700">填报<ChevronRight aria-hidden="true" className="h-3.5 w-3.5" /></span>
+            </Link>
+          ) : (
+            <Link className="ui-card ui-interactive flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5" to="/app/workbench">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                  <ClipboardList aria-hidden="true" className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-bold text-slate-900 sm:text-sm">工作台</p>
+                  <p className="truncate text-[10px] text-slate-400">点货、订货与任务</p>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center text-xs font-bold text-sky-700">进入<ChevronRight aria-hidden="true" className="h-3.5 w-3.5" /></span>
+            </Link>
+          )}
         </section>
 
-        <SectionCard>
-          <SectionHeader action={<Link className="inline-flex min-h-9 items-center gap-0.5 rounded-lg px-2 text-sm font-bold text-brand-700 hover:bg-brand-50" to="/app/todos">全部待办<ChevronRight aria-hidden="true" className="h-4 w-4" /></Link>} description="只展示即将截止或需要整改的任务。" icon={Clock3} title="近期任务" />
-          <div className="mt-3 space-y-2.5">
+        <SectionCard className="!p-2.5 sm:!p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
+                <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="text-sm font-bold text-slate-900 sm:text-base">排班计划</h2>
+              <span className="text-[11px] text-slate-400">本人未来6天</span>
+            </div>
+            <Link className="inline-flex items-center gap-0.5 rounded-lg px-1.5 py-0.5 text-xs font-bold text-brand-700 hover:bg-brand-50" to="/app/schedules">
+              全部排班<ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          {initialLoading && !scheduleBoard ? (
+            <div aria-hidden="true" className="mt-2 grid grid-cols-3 gap-1.5">
+              {Array.from({ length: PERSONAL_SCHEDULE_DAYS }).map((_, index) => (
+                <div className="ui-skeleton h-[44px] rounded-lg" key={index} />
+              ))}
+            </div>
+          ) : (
+            <div aria-label="本人未来6天排班计划" className="mt-2 grid grid-cols-3 gap-1.5">
+              {personalScheduleTiles.map((tile) => (
+                <div
+                  className={`rounded-lg border px-2 py-1.5 ${tile.tileClass} ${tile.isToday ? 'ring-1 ring-brand-400/70' : ''}`}
+                  key={tile.date}
+                  title={`${tile.fullLabel}：${tile.shiftLabel}`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] leading-none">
+                    <span className={tile.isToday ? 'font-bold text-brand-700' : 'font-semibold text-slate-600'}>{tile.dateLabel}</span>
+                    <span className="text-[10px] text-slate-400">{tile.weekday}</span>
+                  </div>
+                  <p className={`mt-1 truncate text-xs leading-tight ${tile.shiftClass}`}>{tile.shiftLabel}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+
+        <SectionCard className="!p-2.5 sm:!p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
+                <Clock3 aria-hidden="true" className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="text-sm font-bold text-slate-900 sm:text-base">近期任务</h2>
+            </div>
+            <Link className="inline-flex items-center gap-0.5 rounded-lg px-1.5 py-0.5 text-xs font-bold text-brand-700 hover:bg-brand-50" to="/app/todos">
+              全部待办<ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          <div className="mt-2 space-y-1.5">
             {tasks.map((task) => {
-              const urgent = task.status === 'rejected' || task.status === 'overdue';
+              const overdue = isV2TaskOverdue(task, deadlineNow);
+              const displayStatus = getV2TaskDisplayStatus(task, deadlineNow);
+              const urgent = overdue || task.status === 'rejected';
               return (
                 <Link
-                  className={`ui-interactive block rounded-xl border border-l-4 p-3.5 ${
+                  className={`ui-interactive block rounded-xl border border-l-4 px-2.5 py-1.5 sm:px-3 sm:py-2 ${
                     urgent
-                      ? 'border-red-200/80 border-l-red-500 bg-red-50/35 hover:bg-red-50/60'
-                      : task.status === 'in_progress'
+                      ? 'border-red-300/90 border-l-red-500 bg-red-50/55 hover:bg-red-50/80'
+                      : displayStatus === 'in_progress'
                         ? 'border-sky-200/70 border-l-sky-500 bg-sky-50/25 hover:bg-sky-50/50'
                         : 'border-slate-200/80 border-l-amber-400 bg-slate-50/70 hover:bg-slate-50'
                   }`}
                   key={task.id}
                   to={`/app/tasks/${task.id}`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <b className="line-clamp-2 text-sm text-slate-900">{task.name}</b>
-                    <StatusBadge tone={urgent ? 'danger' : task.status === 'in_progress' ? 'info' : 'warning'}>{v2TaskStatusLabel[task.status]}</StatusBadge>
+                  <div className="flex items-center justify-between gap-2">
+                    <b className={`min-w-0 flex-1 truncate text-xs font-bold leading-snug sm:text-sm ${urgent ? 'text-red-900' : 'text-slate-900'}`}>{task.name}</b>
+                    <StatusBadge className="shrink-0 !px-2 !py-0 !text-[11px]" tone={urgent ? 'danger' : displayStatus === 'in_progress' ? 'info' : 'warning'}>{v2TaskStatusLabel[displayStatus]}</StatusBadge>
                   </div>
-                  <p className={task.status === 'rejected' ? 'mt-1.5 text-sm font-medium text-red-700' : 'mt-1.5 text-xs text-slate-500 sm:text-sm'}>
-                    {task.status === 'rejected' ? `整改原因：${task.review_note || '请处理指定项目。'}` : `截止：${new Date(task.due_at).toLocaleString('zh-CN')}`}
+                  <p className={`mt-0.5 truncate text-[11px] leading-snug sm:text-xs ${urgent ? 'font-medium text-red-700' : 'text-slate-500'}`}>
+                    {task.status === 'rejected'
+                      ? `整改原因：${task.review_note || '请处理指定项目。'}${overdue ? ' · 已逾期' : ''}`
+                      : overdue
+                        ? `已逾期 · 截止 ${formatV2TaskDueAt(task.due_at)}`
+                        : `截止：${formatV2TaskDueAt(task.due_at)}`}
                   </p>
                 </Link>
               );
             })}
             {tasks.length === 0 ? (
-              initialLoading ? <SkeletonCard className="border-0 shadow-none" lines={2} /> : <p className="rounded-xl bg-slate-50/70 py-4 text-center text-sm text-slate-500">当前没有待处理任务。</p>
+              initialLoading ? <SkeletonCard className="border-0 !p-2 shadow-none" lines={2} /> : <p className="rounded-xl bg-slate-50/70 py-3 text-center text-xs text-slate-500 sm:text-sm">当前没有待处理任务。</p>
             ) : null}
           </div>
         </SectionCard>
 
-        <SectionCard>
+        <SectionCard className="!p-3 sm:!p-4">
           <SectionHeader action={<IconButton aria-label="刷新首页" disabled={refreshing} onClick={() => void load(true)}><RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-brand-600' : ''}`} /></IconButton>} description={`未读 ${visibleUnreadNotificationCount} 条`} icon={Bell} title="通知中心" />
           <div className="mt-2 divide-y divide-slate-100">
             {visibleNotifications.map((notification) => (
-              <button className="ui-interactive block w-full rounded-xl px-2 py-3 text-left hover:bg-slate-50/90" key={notification.id} onClick={() => void openNotification(notification)} type="button">
+              <button className="ui-interactive block w-full rounded-xl px-2 py-2.5 text-left hover:bg-slate-50/90" key={notification.id} onClick={() => void openNotification(notification)} type="button">
                 <div className="flex items-center gap-2">
                   <p className={`min-w-0 flex-1 truncate text-sm ${notification.is_read ? 'font-medium text-slate-700' : 'font-bold text-slate-900'}`}>{notification.title}</p>
                   {!notification.is_read ? <StatusBadge tone="success">未读</StatusBadge> : null}
@@ -298,7 +551,7 @@ function StaffDashboard() {
                 <p className="mt-1 line-clamp-1 text-xs text-slate-500">{notification.body} · {new Date(notification.created_at).toLocaleString('zh-CN')}</p>
               </button>
             ))}
-            {notifications.length === 0 ? <p className="py-4 text-center text-sm text-slate-500">暂无通知。</p> : null}
+            {notifications.length === 0 ? <p className="py-3 text-center text-sm text-slate-500">暂无通知。</p> : null}
           </div>
         </SectionCard>
       </div>

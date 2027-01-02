@@ -2,7 +2,9 @@ import { asProductSnapshot, type TaskItemRow } from '../tasks/taskCalculations';
 import { convertQuantity, normalizeUnitToken, roundQty } from './unitConversion';
 
 export interface PriorCountRecord {
+  anomaly_reason_code?: string | null;
   count_unit: string;
+  exclude_from_baseline?: boolean;
   product_id: string | null;
   product_name: string;
   quantity: number;
@@ -11,6 +13,16 @@ export interface PriorCountRecord {
   submitted_at: string;
   submitter_name: string;
   task_id: string;
+}
+
+export interface ContextInTransitRecord {
+  deadline_at: string;
+  id: string;
+  ordered_at: string;
+  product_id: string | null;
+  product_name: string;
+  source_platform: string;
+  status: string;
 }
 
 export interface PeriodArrivalRecord {
@@ -70,6 +82,7 @@ export interface InventoryPeriodContext {
   arrivals: PeriodArrivalRecord[];
   benchmarks: InventoryProductBenchmark[];
   daily_revenues: DailyRevenueRecord[];
+  in_transit_items?: ContextInTransitRecord[];
   prior_counts: PriorCountRecord[];
   reference_at: string;
   revenue_inputs: ManualRevenueInputRecord[];
@@ -115,6 +128,7 @@ export interface PeriodRevenueEstimate {
 }
 
 export interface ComputedItemPeriodStats {
+  activeInTransit: ContextInTransitRecord[];
   arrivalCount: number;
   arrivalEntries: ConvertedArrivalEntry[];
   arrivalTotalConverted: number;
@@ -303,6 +317,22 @@ export const computeInventoryPeriodStats = ({
     benchmarkByProductId.set(benchmark.product_id, benchmark);
   }
 
+  const inTransitByProductId = new Map<string, ContextInTransitRecord[]>();
+  const inTransitByName = new Map<string, ContextInTransitRecord[]>();
+  for (const transit of context.in_transit_items ?? []) {
+    if (transit.product_id) {
+      const list = inTransitByProductId.get(transit.product_id) ?? [];
+      list.push(transit);
+      inTransitByProductId.set(transit.product_id, list);
+    }
+    const tName = normalizeName(transit.product_name);
+    if (tName) {
+      const list = inTransitByName.get(tName) ?? [];
+      list.push(transit);
+      inTransitByName.set(tName, list);
+    }
+  }
+
   const endMs = Date.parse(context.reference_at);
   const result: Record<string, ComputedItemPeriodStats> = {};
 
@@ -434,6 +464,8 @@ export const computeInventoryPeriodStats = ({
     for (let idx = 0; idx + 1 < recentCounts.length; idx += 1) {
       const endRec = recentCounts[idx];
       const startRec = recentCounts[idx + 1];
+      // Dirty-data isolation: skip cycles flagged as distorted (missed arrival / count error)
+      if (endRec.exclude_from_baseline) continue;
       const startConv = convertQuantity(Number(startRec.quantity), startRec.count_unit, snapshot.count_unit, snapshot.spec, startRec.spec);
       const endConv = convertQuantity(Number(endRec.quantity), endRec.count_unit, snapshot.count_unit, snapshot.spec, endRec.spec);
       if (!startConv.converted || !endConv.converted || startConv.value === null || endConv.value === null) continue;
@@ -492,7 +524,21 @@ export const computeInventoryPeriodStats = ({
       ? rawBenchmark
       : null;
 
+    const activeInTransitMap = new Map<string, ContextInTransitRecord>();
+    if (item.product_id) {
+      for (const entry of inTransitByProductId.get(item.product_id) ?? []) {
+        activeInTransitMap.set(entry.id, entry);
+      }
+    }
+    if (nameKey) {
+      for (const entry of inTransitByName.get(nameKey) ?? []) {
+        activeInTransitMap.set(entry.id, entry);
+      }
+    }
+    const activeInTransit = [...activeInTransitMap.values()];
+
     result[item.id] = {
+      activeInTransit,
       arrivalCount: arrivalEntries.length,
       arrivalEntries,
       arrivalTotalConverted,

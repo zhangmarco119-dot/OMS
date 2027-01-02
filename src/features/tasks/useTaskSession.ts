@@ -26,6 +26,7 @@ import {
   markTaskItemNoOrderNeeded,
   reportProductFeedback,
   submitTask as submitTaskSession,
+  toggleOrderTaskItemSelected,
   updateTaskItemQuantity,
   updateInventoryTaskCategories,
   type ExtraTaskItemInput,
@@ -176,6 +177,11 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
         return;
       }
 
+      if (taskType === 'order' && item.status === 'completed' && quantityInput.trim() === '') {
+        setSaveStatus('saved');
+        return;
+      }
+
       let quantity: number | null;
       try {
         quantity = normalizeQuantityInput(quantityInput);
@@ -215,6 +221,7 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
     quantityInput,
     replaceItem,
     sessionData?.task,
+    taskType,
   ]);
 
   const addExtraItem = useCallback(async (input: ExtraTaskItemInput) => {
@@ -342,6 +349,43 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
     setMessage('已标记为无需订货。');
   }, [currentItem, replaceItem]);
 
+  const toggleOrderItem = useCallback(async (targetItem?: TaskItemRow, forceSelected?: boolean) => {
+    const client = supabase;
+    const item = targetItem ?? currentItem;
+    if (!client || !item || taskType !== 'order') return null;
+    const nextSelected = forceSelected !== undefined ? forceSelected : item.status !== 'completed';
+    const updated = await toggleOrderTaskItemSelected(client, item, nextSelected);
+    replaceItem(updated);
+    if (item.id === currentItem?.id && !nextSelected) {
+      setQuantityInput('');
+    }
+    return updated;
+  }, [currentItem, replaceItem, taskType]);
+
+  const updateItemQuantityDirect = useCallback(async (targetItem: TaskItemRow, quantity: number | null, keepCompletedWhenNull = false) => {
+    const client = supabase;
+    if (!client) return null;
+    const updated = await updateTaskItemQuantity(client, targetItem, quantity, { keepCompletedWhenNull });
+    replaceItem(updated);
+    if (targetItem.id === currentItem?.id) {
+      setQuantityInput(quantityToInputValue(updated.quantity));
+    }
+    return updated;
+  }, [currentItem?.id, replaceItem]);
+
+  const markTaskSubmittedLocal = useCallback((submittedAt?: string) => {
+    const ts = submittedAt ?? new Date().toISOString();
+    setSessionData((current) => (current ? {
+      ...current,
+      task: {
+        ...current.task,
+        status: 'submitted',
+        submitted_at: ts,
+        updated_at: ts,
+      },
+    } : current));
+  }, []);
+
   const saveCurrentQuantityNow = useCallback(async () => {
     const client = supabase;
     if (!client || !currentItem) {
@@ -349,6 +393,10 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
     }
 
     if (currentItem.status === 'no_order_needed' && quantityInput.trim() === '') {
+      return currentItem;
+    }
+
+    if (taskType === 'order' && currentItem.status === 'completed' && quantityInput.trim() === '') {
       return currentItem;
     }
 
@@ -369,7 +417,7 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
     setSaveStatus('saved');
     setMessage(null);
     return updated;
-  }, [currentItem, quantityInput, replaceItem]);
+  }, [currentItem, quantityInput, replaceItem, taskType]);
 
   const goToIndex = useCallback((index: number) => {
     if (index < 0 || index >= items.length || index === currentIndex) {
@@ -432,6 +480,9 @@ export const useTaskSession = (taskType: TaskType, options: { linkedV2TaskId?: s
     requestCurrentProductDeletion,
     setInventoryCategories,
     importFromInventoryTask,
+    markTaskSubmittedLocal,
     submitCurrentTask,
+    toggleOrderItem,
+    updateItemQuantityDirect,
   };
 };

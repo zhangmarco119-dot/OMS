@@ -324,6 +324,49 @@ export function useArrivalDraft(profileId: string | undefined, storeId: string |
     }));
   }, [updateForm]);
 
+  const prefillProductItem = useCallback((input: {
+    productId: string | null;
+    productName: string;
+    spec?: string;
+    unit?: string;
+  }) => {
+    const targetName = input.productName.trim();
+    if (!targetName) return;
+    const matched = (input.productId ? products.find((p) => p.id === input.productId) : null)
+      ?? products.find((p) => p.name.trim().toLocaleLowerCase('zh-CN') === targetName.toLocaleLowerCase('zh-CN'))
+      ?? null;
+
+    updateForm((current) => {
+      const alreadyPresent = current.items.some((item) => (
+        (matched && item.productId === matched.id)
+        || item.productName.trim().toLocaleLowerCase('zh-CN') === (matched?.name ?? targetName).toLocaleLowerCase('zh-CN')
+      ));
+      if (alreadyPresent) return current;
+
+      const filledFields: Partial<ArrivalDraftItem> = {
+        isUnmatchedProduct: !matched,
+        productId: matched?.id ?? null,
+        productName: matched?.name ?? targetName,
+        spec: matched?.spec ?? input.spec ?? '',
+        unit: matched?.count_unit ?? input.unit ?? '',
+      };
+
+      const emptyIndex = current.items.findIndex((item) => !item.productName.trim() && !item.quantity.trim());
+      if (emptyIndex >= 0) {
+        return {
+          ...current,
+          items: current.items.map((item, idx) => (idx === emptyIndex ? { ...item, ...filledFields } : item)),
+        };
+      }
+
+      const fresh = createEmptyArrivalItem(current.items.length);
+      return {
+        ...current,
+        items: [...current.items, { ...fresh, ...filledFields }],
+      };
+    });
+  }, [products, updateForm]);
+
   const removeItem = useCallback(async (itemId: string) => {
     if (!supabase) throw new Error('Supabase 未配置。');
     const itemImages = images.filter((image) => image.arrival_item_id === itemId);
@@ -413,6 +456,7 @@ export function useArrivalDraft(profileId: string | undefined, storeId: string |
     imagesLoading,
     loadStatus,
     message,
+    prefillProductItem,
     products,
     reload: () => setReloadToken((token) => token + 1),
     resetDraft,

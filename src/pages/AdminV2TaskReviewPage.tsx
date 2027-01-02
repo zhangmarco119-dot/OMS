@@ -6,6 +6,7 @@ import { PageShell } from '../components/layout/PageShell';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
 import { ConfirmDialog, MobileActionBar } from '../components/ui/Actions';
 import { FeedbackBanner, LoadingState } from '../components/ui/Feedback';
+import { getAnomalyReasonLabel } from '../features/inventory-analytics/anomalyResolution';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
 import { InventoryStatusFilterBar } from '../features/inventory-analytics/InventoryStatusFilterBar';
 import {
@@ -18,6 +19,7 @@ import { formatCompactQty } from '../features/inventory-analytics/unitConversion
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
 import { useLongPressReorder } from '../features/inventory-analytics/useLongPressReorder';
+import { AdminAccountabilitySection } from '../features/procurement/AdminAccountabilitySection';
 import { TaskImagePreview } from '../features/v2-tasks/TaskImagePreview';
 import { TaskReferenceImagePreview } from '../features/v2-tasks/TaskReferenceImagePreview';
 import { v2TaskStatusClass, v2TaskStatusLabel } from '../features/v2-tasks/taskPresentation';
@@ -376,10 +378,21 @@ export function AdminV2TaskReviewPage() {
                     ) : null}
                   </span>
                 </div>
+                {inventoryItem.anomaly_reason_code ? (
+                  <p className="mt-1 text-[10px] font-semibold text-sky-800">
+                    员工说明：{getAnomalyReasonLabel(inventoryItem.anomaly_reason_code)}
+                    {inventoryItem.anomaly_reason_note ? `（${inventoryItem.anomaly_reason_note}）` : ''}
+                  </p>
+                ) : null}
               </div>
             </article>
           </div>;
         })}</div>}
+        {isAdmin && linkedInventory ? (
+          <div className="mt-3">
+            <AdminAccountabilitySection compact taskId={linkedInventory.id} />
+          </div>
+        ) : null}
         {isReviewable && linkedInventory && inventorySelectionMode ? <div className="mt-3 grid grid-cols-2 gap-2"><button className="ui-button-secondary" onClick={() => { setInventorySelectionMode(false); setSelectedInventoryIds([]); }} type="button">取消选择</button><button className="ui-button-secondary border-red-200 text-red-700" onClick={rejectSelectedInventoryItems} type="button">部分驳回所选项</button></div> : null}
         {isReviewable && linkedInventory && rejectedInventoryIds.length > 0 && !inventorySelectionMode ? <button className="mt-3 text-sm font-bold text-brand-700" onClick={() => { setSelectedInventoryIds([]); setRejectedInventoryIds([]); }} type="button">撤销全部点货驳回</button> : null}
         {isReviewable && linkedInventory ? <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">点货审核：通过 {linkedInventory.items.length - inventoryRejectedCount} 项，部分驳回 {inventoryRejectedCount} 项</p> : null}

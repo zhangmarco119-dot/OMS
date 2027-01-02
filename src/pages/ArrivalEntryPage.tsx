@@ -1,5 +1,5 @@
-import { AlertCircle, History, PackagePlus, Plus, RefreshCcw, Save, Send } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircle, ChevronDown, ChevronUp, History, PackagePlus, Plus, RefreshCcw, Save, Send, Truck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
@@ -12,7 +12,9 @@ import { generateArrivalSummary, getArrivalValidationIssues } from '../features/
 import { useArrivalDraft } from '../features/arrivals/useArrivalDraft';
 import { useAuth } from '../features/auth/AuthContext';
 import { PRODUCT_CATEGORIES, DEFAULT_PRODUCT_CATEGORY, type ProductCategoryCode } from '../features/products/productCategories';
+import { supabase } from '../lib/supabase';
 import type { ArrivalProductCreationRequestInput } from '../services/arrivals.service';
+import { listStoreInTransitItems, type ProcurementInTransitItem } from '../services/procurement.service';
 
 const saveStatusLabel = {
   error: '保存失败',
@@ -26,8 +28,14 @@ export function ArrivalEntryPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const reportId = searchParams.get('reportId') ?? undefined;
+  const inTransitIdParam = searchParams.get('inTransitId');
+  const productIdParam = searchParams.get('productId');
+  const productNameParam = searchParams.get('productName');
   const canOperate = featureFlags.arrivalEntry && canOperateV2Modules(auth.profile?.role);
   const draft = useArrivalDraft(canOperate ? auth.profile?.id : undefined, canOperate ? auth.store?.id : undefined, reportId);
+  const [inTransitItems, setInTransitItems] = useState<ProcurementInTransitItem[]>([]);
+  const [showInTransitBar, setShowInTransitBar] = useState(Boolean(inTransitIdParam));
+  const prefilledParamRef = useRef<string | null>(null);
   const [showConfirm, setShowConfirm] = useState(false);
   const [showValidationDialog, setShowValidationDialog] = useState(false);
   const [showUnmatchedDialog, setShowUnmatchedDialog] = useState(false);
@@ -38,6 +46,45 @@ export function ArrivalEntryPage() {
   const [resetting, setResetting] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase || !canOperate || !auth.store?.id || reportId) return;
+    let active = true;
+    void listStoreInTransitItems(supabase, { includeResolved: false, storeId: auth.store.id })
+      .then((res) => {
+        if (!active) return;
+        const openItems = res.items.filter((it) => it.status === 'in_transit' || it.status === 'overdue_pending');
+        setInTransitItems(openItems);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [auth.store?.id, canOperate, reportId]);
+
+  useEffect(() => {
+    if (draft.loadStatus !== 'ready' || !draft.form) return;
+    const paramKey = inTransitIdParam || productIdParam || productNameParam || '';
+    if (!paramKey || prefilledParamRef.current === paramKey) return;
+
+    if (inTransitIdParam) {
+      const target = inTransitItems.find((it) => it.id === inTransitIdParam);
+      if (target) {
+        prefilledParamRef.current = paramKey;
+        draft.prefillProductItem({
+          productId: target.product_id,
+          productName: target.product_name_snapshot,
+          spec: target.spec_snapshot,
+          unit: target.unit_snapshot,
+        });
+        setActionMessage(`已自动带入在途货品「${target.product_name_snapshot}」，请补填数量、修改实际到货日期并拍面单/货品照片提交即可自动核销。`);
+      }
+    } else if (productIdParam || productNameParam) {
+      prefilledParamRef.current = paramKey;
+      draft.prefillProductItem({
+        productId: productIdParam,
+        productName: productNameParam ?? '',
+      });
+    }
+  }, [draft, inTransitIdParam, inTransitItems, productIdParam, productNameParam]);
 
   const waybillImages = draft.images.filter((image) => image.image_type === 'waybill');
   const goodsImages = draft.images.filter((image) => image.image_type === 'goods');
@@ -236,6 +283,62 @@ export function ArrivalEntryPage() {
       </section>
 
       <ArrivalImageSection imageType="waybill" images={waybillImages} imagesLoading={draft.imagesLoading} onDelete={draft.deleteImage} onUpload={draft.addImage} prompt="请拍摄完整的快递面单或配送标签，确保关键信息清晰可见。" title="快递面单照片" />
+      {!reportId && inTransitItems.length > 0 ? (
+        <section className="overflow-hidden rounded-lg border border-brand-200/80 bg-brand-50/40 shadow-sm">
+          <button
+            aria-expanded={showInTransitBar}
+            className="flex min-h-10 w-full items-center justify-between gap-2 px-3 py-2 text-left"
+            onClick={() => setShowInTransitBar((curr) => !curr)}
+            type="button"
+          >
+            <span className="flex min-w-0 items-center gap-2 text-xs font-bold text-brand-900">
+              <Truck className="h-4 w-4 shrink-0 text-brand-700" aria-hidden="true" />
+              <span className="truncate">
+                当前在途货品（{inTransitItems.length} 项{inTransitItems.some((i) => i.status === 'overdue_pending') ? ` · 含 ${inTransitItems.filter((i) => i.status === 'overdue_pending').length} 项超期` : ''}）
+              </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-brand-700">
+              {showInTransitBar ? '收起' : '点选快填'}
+              {showInTransitBar ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </span>
+          </button>
+          {showInTransitBar ? (
+            <div className="border-t border-brand-100 bg-white/80 px-3 py-2.5">
+              <p className="mb-2 text-[11px] leading-4 text-slate-500">
+                点击收到货品可自动填入下方明细（无需手动搜索）；照常填数量并拍面单、货品图提交后，系统自动核销在途记录。
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {inTransitItems.slice(0, 24).map((transit) => {
+                  const overdue = transit.status === 'overdue_pending';
+                  return (
+                    <button
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
+                        overdue
+                          ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                          : 'border-brand-200 bg-brand-50/70 text-brand-900 hover:bg-brand-100'
+                      }`}
+                      key={transit.id}
+                      onClick={() => {
+                        draft.prefillProductItem({
+                          productId: transit.product_id,
+                          productName: transit.product_name_snapshot,
+                          spec: transit.spec_snapshot,
+                          unit: transit.unit_snapshot,
+                        });
+                        setActionMessage(`已将「${transit.product_name_snapshot}」填入产品明细，请补填数量并拍照。`);
+                      }}
+                      type="button"
+                    >
+                      <span>+ {transit.product_name_snapshot}</span>
+                      {overdue ? <span className="rounded bg-red-600 px-1 text-[10px] text-white">超期</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <div><p className="text-xs font-semibold text-brand-700">结构化明细</p><h2 className="mt-0.5 text-lg font-bold text-slate-900">产品明细</h2></div>

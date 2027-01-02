@@ -75,6 +75,7 @@ export const loadInventoryPeriodContext = async (
     arrivals: Array.isArray(data.arrivals) ? data.arrivals as InventoryPeriodContext['arrivals'] : [],
     benchmarks: Array.isArray(data.benchmarks) ? data.benchmarks as InventoryPeriodContext['benchmarks'] : [],
     daily_revenues: Array.isArray(data.daily_revenues) ? data.daily_revenues as InventoryPeriodContext['daily_revenues'] : [],
+    in_transit_items: Array.isArray(data.in_transit_items) ? data.in_transit_items as NonNullable<InventoryPeriodContext['in_transit_items']> : [],
     prior_counts: Array.isArray(data.prior_counts) ? data.prior_counts as InventoryPeriodContext['prior_counts'] : [],
     reference_at: typeof data.reference_at === 'string' ? data.reference_at : new Date().toISOString(),
     revenue_inputs: Array.isArray(data.revenue_inputs) ? data.revenue_inputs as InventoryPeriodContext['revenue_inputs'] : [],

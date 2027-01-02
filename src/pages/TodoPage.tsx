@@ -32,6 +32,14 @@ import {
 } from '../features/admin/adminProductsService';
 import { PRODUCT_CATEGORIES, productCategoryLabel } from '../features/products/productCategories';
 import { loadPendingArrivalCorrections, type ArrivalCorrectionListItem } from '../services/arrivals.service';
+import {
+  adminReviewInTransitItem,
+  listStoreInTransitItems,
+  loadPendingOrderTasksForAdmin,
+  resolveOverdueInTransitItem,
+  type PendingOrderTaskTodo,
+  type ProcurementInTransitItem,
+} from '../services/procurement.service';
 import type { AiProductCreationReviewDraft } from '../features/ai-review/aiReviewDrafts';
 
 const productCreationPatch = (value: unknown): Partial<ProductCreationReviewDraft> => {
@@ -48,17 +56,20 @@ const productCreationPatch = (value: unknown): Partial<ProductCreationReviewDraf
 };
 
 interface TodoPageSnapshot {
+  adminInTransitAlerts?: ProcurementInTransitItem[];
   arrivalCorrections: ArrivalCorrectionListItem[];
   corrections: Database['public']['Tables']['attendance_missing_punch_todos']['Row'][];
   feedback: ProductFeedbackRecord[];
   feedbackCount: number;
   managerPenalties: Database['public']['Tables']['notifications']['Row'][];
   notices: NoticeListItem[];
+  overdueInTransit?: ProcurementInTransitItem[];
   overtime: Database['public']['Tables']['payroll_overtime_requests']['Row'][];
   overtimeNames: Record<string, string>;
   overtimeTerms: Record<string, string>;
   payrollConfirmations: Database['public']['Tables']['notifications']['Row'][];
   payslips: Database['public']['Tables']['payroll_payslips']['Row'][];
+  pendingOrderTasks?: PendingOrderTaskTodo[];
   productCreationRequests: ProductCreationRequestRecord[];
   taskSubmitterNames: Record<string, string>;
   taskTimeline: V2TaskTimelineEvent[];
@@ -99,6 +110,11 @@ export function TodoPage() {
   const [lifecycleReviewBusy, setLifecycleReviewBusy] = useState(false);
   const [productCreationRequests, setProductCreationRequests] = useState<ProductCreationRequestRecord[]>(() => cachedSnapshot?.productCreationRequests ?? []);
   const [arrivalCorrections, setArrivalCorrections] = useState<ArrivalCorrectionListItem[]>(() => cachedSnapshot?.arrivalCorrections ?? []);
+  const [pendingOrderTasks, setPendingOrderTasks] = useState<PendingOrderTaskTodo[]>(() => cachedSnapshot?.pendingOrderTasks ?? []);
+  const [overdueInTransit, setOverdueInTransit] = useState<ProcurementInTransitItem[]>(() => cachedSnapshot?.overdueInTransit ?? []);
+  const [adminInTransitAlerts, setAdminInTransitAlerts] = useState<ProcurementInTransitItem[]>(() => cachedSnapshot?.adminInTransitAlerts ?? []);
+  const [inTransitActionItem, setInTransitActionItem] = useState<{ action: 'delay' | 'request_cancel' | 'confirm_missed_arrival'; item: ProcurementInTransitItem; note: string } | null>(null);
+  const [inTransitBusyId, setInTransitBusyId] = useState<string | null>(null);
   const [taskSubmitterNames, setTaskSubmitterNames] = useState<Record<string, string>>(() => cachedSnapshot?.taskSubmitterNames ?? {});
   const [taskTimeline, setTaskTimeline] = useState<V2TaskTimelineEvent[]>(() => cachedSnapshot?.taskTimeline ?? []);
   const [taskBatchMode, setTaskBatchMode] = useState(false);
@@ -140,6 +156,9 @@ export function TodoPage() {
         setTaskSubmitterNames(cached.taskSubmitterNames);
         setTaskTimeline(cached.taskTimeline);
         setArrivalCorrections(cached.arrivalCorrections);
+        setPendingOrderTasks(cached.pendingOrderTasks ?? []);
+        setOverdueInTransit(cached.overdueInTransit ?? []);
+        setAdminInTransitAlerts(cached.adminInTransitAlerts ?? []);
         setPayrollConfirmations(cached.payrollConfirmations);
         setManagerPenalties(cached.managerPenalties);
         setTodoDataLoaded(true);
@@ -148,7 +167,7 @@ export function TodoPage() {
     }
     try {
       const currentStoreIds = auth.availableStores.map((store) => store.id);
-      const [nextTasks, summary, nextNotices, nextFeedback, nextOvertime, nextCorrections, nextPayslips, nextCreationRequests, nextTaskRecipients, nextTaskTimeline, nextArrivalCorrections, nextPayrollConfirmations, nextManagerPenalties] = await Promise.all([
+      const [nextTasks, summary, nextNotices, nextFeedback, nextOvertime, nextCorrections, nextPayslips, nextCreationRequests, nextTaskRecipients, nextTaskTimeline, nextArrivalCorrections, nextPayrollConfirmations, nextManagerPenalties, nextPendingOrders, nextInTransitResult] = await Promise.all([
         loadV2Tasks(supabase, isAdmin || isManager ? undefined : auth.store?.id),
         summaryKey
           ? fetchWithCache(
@@ -168,6 +187,10 @@ export function TodoPage() {
         isAdmin || isManager ? loadPendingArrivalCorrections(supabase) : Promise.resolve([] as ArrivalCorrectionListItem[]),
         isAdmin && auth.profile?.id ? loadAdminPayrollConfirmationTodos(supabase, auth.profile.id) : Promise.resolve([]),
         isAdmin ? loadAdminManagerPenaltyTodos(supabase) : Promise.resolve([]),
+        isAdmin ? loadPendingOrderTasksForAdmin(supabase).catch(() => [] as PendingOrderTaskTodo[]) : Promise.resolve([] as PendingOrderTaskTodo[]),
+        listStoreInTransitItems(supabase, { includeResolved: false, storeId: isAdmin ? null : (auth.store?.id ?? null) })
+          .then((res) => res.items)
+          .catch(() => [] as ProcurementInTransitItem[]),
       ]);
       const overtimeProfiles = await loadOvertimeProfiles(supabase, nextOvertime.map((item) => item.profile_id));
       if (sequence !== loadSequence.current) return;
@@ -181,17 +204,20 @@ export function TodoPage() {
         return isV2TaskExecutionTodoForProfile(task, auth.profile?.id ?? '');
       });
       const snapshot: TodoPageSnapshot = {
+        adminInTransitAlerts: isAdmin ? nextInTransitResult.filter((it) => it.status === 'cancel_requested' || it.escalated_to_admin) : [],
         arrivalCorrections: nextArrivalCorrections,
         corrections: nextCorrections,
         feedback: nextFeedback.filter((item) => item.feedback.status === 'open'),
         feedbackCount: summary.productFeedback,
         managerPenalties: nextManagerPenalties,
         notices: nextNotices.filter((notice) => notice.requires_acknowledgment && notice.recipients.some((recipient) => recipient.profileId === auth.profile?.id && !recipient.acknowledgedAt)),
+        overdueInTransit: !isAdmin ? nextInTransitResult.filter((it) => it.status === 'overdue_pending') : [],
         overtime: approvableOvertime,
         overtimeNames: Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.display_name])),
         overtimeTerms: Object.fromEntries(overtimeProfiles.map((profile) => [profile.id, profile.employment_type === 'part_time' ? '兼职工时' : '自主延时工作登记'])),
         payrollConfirmations: nextPayrollConfirmations,
         payslips: nextPayslips,
+        pendingOrderTasks: nextPendingOrders,
         productCreationRequests: nextCreationRequests,
         taskSubmitterNames: Object.fromEntries(nextTaskRecipients.map((profile) => [profile.id, profile.display_name])),
         taskTimeline: nextTaskTimeline,
@@ -213,6 +239,9 @@ export function TodoPage() {
       setTaskSubmitterNames(snapshot.taskSubmitterNames);
       setTaskTimeline(snapshot.taskTimeline);
       setArrivalCorrections(snapshot.arrivalCorrections);
+      setPendingOrderTasks(snapshot.pendingOrderTasks ?? []);
+      setOverdueInTransit(snapshot.overdueInTransit ?? []);
+      setAdminInTransitAlerts(snapshot.adminInTransitAlerts ?? []);
       setPayrollConfirmations(snapshot.payrollConfirmations);
       setManagerPenalties(snapshot.managerPenalties);
       setTodoDataLoaded(true);
@@ -397,7 +426,55 @@ export function TodoPage() {
       setOvertimeBusyIds((current) => current.filter((item) => item !== id));
     }
   };
+  const submitInTransitResolution = async () => {
+    if (!supabase || !inTransitActionItem || inTransitBusyId) return;
+    if ((inTransitActionItem.action === 'delay' || inTransitActionItem.action === 'request_cancel') && !inTransitActionItem.note.trim()) {
+      setMessage('请先填写简短情况说明。');
+      return;
+    }
+    setInTransitBusyId(inTransitActionItem.item.id);
+    try {
+      const res = await resolveOverdueInTransitItem(supabase, {
+        action: inTransitActionItem.action,
+        itemId: inTransitActionItem.item.id,
+        note: inTransitActionItem.note.trim() || null,
+      });
+      setInTransitActionItem(null);
+      setCompletionMessage(
+        inTransitActionItem.action === 'delay'
+          ? (res.escalated ? '已记录说明并转交管理员复核处理。' : '已申报物流延迟并顺延最晚到货期限。')
+          : inTransitActionItem.action === 'request_cancel'
+            ? '已提交缺货/退订说明，等待管理员确认关闭。'
+            : '已登记情况并关闭该条核查提醒。',
+      );
+      window.dispatchEvent(new Event('storehub:todos-changed'));
+      await load(true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '提交处置失败，请重试。');
+    } finally {
+      setInTransitBusyId(null);
+    }
+  };
+
+  const handleAdminInTransitDecision = async (item: ProcurementInTransitItem, action: 'approve_cancel' | 'reject_cancel') => {
+    if (!supabase || inTransitBusyId) return;
+    setInTransitBusyId(item.id);
+    try {
+      await adminReviewInTransitItem(supabase, { action, itemId: item.id });
+      setCompletionMessage(action === 'approve_cancel' ? `已确认关闭「${item.product_name_snapshot}」。` : `已驳回关闭申请，「${item.product_name_snapshot}」继续核查。`);
+      window.dispatchEvent(new Event('storehub:todos-changed'));
+      await load(true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '处理在途申请失败。');
+    } finally {
+      setInTransitBusyId(null);
+    }
+  };
+
   const todoQuickChips = [
+    pendingOrderTasks.length > 0 ? { count: pendingOrderTasks.length, href: '#todo-orders', label: '订货确认', tone: 'brand' as const } : null,
+    overdueInTransit.length > 0 ? { count: overdueInTransit.length, href: '#todo-in-transit-overdue', label: '在途超期', tone: 'danger' as const } : null,
+    adminInTransitAlerts.length > 0 ? { count: adminInTransitAlerts.length, href: '#todo-in-transit-admin', label: '在途关闭审', tone: 'warning' as const } : null,
     notices.length > 0 ? { count: notices.length, href: '#todo-notices', label: '公告确认', tone: 'brand' as const } : null,
     productReadRequests.length + productLifecycleRequests.length > 0 ? { count: productReadRequests.length + productLifecycleRequests.length, href: '#todo-feedback', label: '货品变更', tone: 'warning' as const } : null,
     productCreationRequests.length > 0 ? { count: productCreationRequests.length, href: '#todo-creations', label: '新品申请', tone: 'warning' as const } : null,
@@ -440,6 +517,111 @@ export function TodoPage() {
     </SectionCard>
     {message ? <FeedbackBanner tone="danger">{message}</FeedbackBanner> : null}
     {!todoDataLoaded ? <div className="space-y-2.5" role="status" aria-label="正在加载待办"><SkeletonCard lines={3} /><SkeletonCard lines={3} /></div> : null}
+    {pendingOrderTasks.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-orders">
+      <h2 className="text-sm font-bold text-slate-700">订货申请待确认采购</h2>
+      {pendingOrderTasks.map((order) => (
+        <Link className="ui-card ui-interactive block border-l-4 border-brand-200 border-l-brand-600 p-4" key={order.id} to={`/app/history/${order.id}`}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <b className="block truncate text-slate-900">{order.storeName} · 订货申请（{order.itemCount} 项）</b>
+              <p className="mt-1 text-xs text-slate-500">申请人：{order.submitterName} · {formatV2TaskDueAt(order.submittedAt)}</p>
+              <p className="mt-1 text-xs text-brand-700">点开勾选已订货品转入在途，并一键复制 ✓/✗ 群公示内容</p>
+            </div>
+            <StatusBadge tone="warning">待确认</StatusBadge>
+          </div>
+        </Link>
+      ))}
+    </section> : null}
+    {overdueInTransit.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-in-transit-overdue">
+      <h2 className="text-sm font-bold text-slate-700">在途货品超期未登记核查</h2>
+      <article className="ui-card border-l-4 border-red-200 border-l-red-500 p-3.5">
+        <p className="text-xs leading-5 text-slate-600">以下已订货品已超过预计最晚到货日期且尚未查到到货登记，请逐项核实并处理：</p>
+        <div className="mt-2.5 space-y-2.5">
+          {overdueInTransit.map((item) => (
+            <div className="rounded-xl border border-red-100 bg-red-50/40 p-3" key={item.id}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <b className="block truncate text-sm text-slate-900">{item.product_name_snapshot}</b>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    下单：{formatV2TaskDueAt(item.ordered_at)} · 期限：{formatV2TaskDueAt(item.deadline_at)}
+                  </p>
+                </div>
+                <StatusBadge tone="danger">超期未登</StatusBadge>
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                <Link
+                  className="inline-flex min-h-9 items-center justify-center rounded-lg bg-brand-600 px-2 text-center text-xs font-bold text-white"
+                  to={`/app/arrivals?inTransitId=${encodeURIComponent(item.id)}`}
+                >
+                  去补录到货
+                </Link>
+                <button
+                  className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-bold text-slate-700"
+                  disabled={inTransitBusyId === item.id}
+                  onClick={() => setInTransitActionItem({ action: 'delay', item, note: '' })}
+                  type="button"
+                >
+                  未到/延迟
+                </button>
+                <button
+                  className="min-h-9 rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-bold text-amber-900"
+                  disabled={inTransitBusyId === item.id}
+                  onClick={() => setInTransitActionItem({ action: 'request_cancel', item, note: '' })}
+                  type="button"
+                >
+                  缺货/退订
+                </button>
+              </div>
+              <button
+                className="mt-1.5 text-[11px] font-medium text-slate-500 underline"
+                disabled={inTransitBusyId === item.id}
+                onClick={() => setInTransitActionItem({ action: 'confirm_missed_arrival', item, note: '' })}
+                type="button"
+              >
+                实际已到货且已使用完毕（无法补录照片）
+              </button>
+            </div>
+          ))}
+        </div>
+      </article>
+    </section> : null}
+    {adminInTransitAlerts.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-in-transit-admin">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-bold text-slate-700">在途货品待确认关闭 / 异常升级</h2>
+        <Link className="text-xs font-bold text-brand-700" to="/app/admin/arrivals/in-transit">进入在途监控</Link>
+      </div>
+      {adminInTransitAlerts.map((item) => (
+        <article className="ui-card border-l-4 border-amber-200 border-l-amber-500 p-3.5" key={item.id}>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <b className="block truncate text-sm text-slate-900">{item.store_name} · {item.product_name_snapshot}</b>
+              <p className="mt-1 text-xs text-slate-600">{item.resolution_note || '员工申请关闭或多次顺延仍未核销'}</p>
+            </div>
+            <StatusBadge tone={item.status === 'cancel_requested' ? 'warning' : 'danger'}>
+              {item.status === 'cancel_requested' ? '待确认关闭' : '多次超期'}
+            </StatusBadge>
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-2">
+            <button
+              className="ui-button-primary min-h-9 text-xs"
+              disabled={inTransitBusyId === item.id}
+              onClick={() => void handleAdminInTransitDecision(item, 'approve_cancel')}
+              type="button"
+            >
+              同意关闭
+            </button>
+            <button
+              className="ui-button-secondary min-h-9 text-xs text-amber-900"
+              disabled={inTransitBusyId === item.id}
+              onClick={() => void handleAdminInTransitDecision(item, 'reject_cancel')}
+              type="button"
+            >
+              驳回继续追查
+            </button>
+          </div>
+        </article>
+      ))}
+    </section> : null}
     {notices.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-notices"><h2 className="text-sm font-bold text-slate-700">待确认公告</h2>{notices.map((notice) => <Link className="ui-card ui-interactive block border-l-4 border-brand-200 border-l-brand-500 bg-brand-50/30 p-4" key={notice.id} to={`/app/notices/${notice.id}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><b className="line-clamp-2 text-slate-900">{notice.title}</b><p className="mt-1 text-sm leading-5 text-slate-600">阅读公告后点击“确认已阅读”。</p></div><StatusBadge tone="success">待确认</StatusBadge></div></Link>)}</section> : null}
     {productReadRequests.length + productLifecycleRequests.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-feedback">
       <h2 className="text-sm font-bold text-slate-700">货品新增、修改、归档与删除审核</h2>
@@ -464,7 +646,7 @@ export function TodoPage() {
       </article>
     </section> : null}
     {productCreationRequests.length > 0 ? <section className="space-y-2 scroll-mt-4" id="todo-creations">
-      <h2 className="text-sm font-bold text-slate-700">到货新增货品审核</h2>
+      <h2 className="text-sm font-bold text-slate-700">到货/订货新增货品审核</h2>
       {productCreationRequests.map(({ creatorName, request, storeName }) => <article className="ui-card p-4" key={request.id}>
         <div className="flex items-start justify-between gap-3"><div className="min-w-0"><b className="block truncate">{request.name}</b><p className="mt-1 text-sm text-slate-600">{request.spec} · {request.count_unit} · {productCategoryLabel(request.category_code)}</p><p className="mt-1 text-xs text-slate-500">{storeName} · {creatorName}</p></div><StatusBadge tone="warning">待审核</StatusBadge></div>
         <div className="mt-3 grid grid-cols-2 gap-2"><button className="ui-button-secondary text-red-700" onClick={() => setCreationReview({ approve: false, draft: { category_code: request.category_code, count_unit: request.count_unit, name: request.name, spec: request.spec }, id: request.id, note: '' })} type="button">拒绝</button><button className="ui-button-primary" onClick={() => setCreationReview({ approve: true, draft: { category_code: request.category_code, count_unit: request.count_unit, name: request.name, spec: request.spec }, id: request.id, note: '' })} type="button">编辑并同意新增</button></div>
@@ -497,7 +679,48 @@ export function TodoPage() {
         </article>;
       })}
     </section> : null}
-    {todoDataLoaded && tasks.length === 0 && feedbackCount === 0 && productCreationRequests.length === 0 && arrivalCorrections.length === 0 && payrollConfirmations.length === 0 && managerPenalties.length === 0 && notices.length === 0 && overtime.length === 0 && corrections.length === 0 && payslips.length === 0 ? <EmptyState description="新的任务审核、到货更正、货品申请、补卡提醒、店长罚单提醒、员工工资单确认提醒、工时审批或需确认公告会显示在这里。" icon={CheckCircle2} title="当前没有待办" /> : null}
+    {todoDataLoaded && pendingOrderTasks.length === 0 && overdueInTransit.length === 0 && adminInTransitAlerts.length === 0 && tasks.length === 0 && feedbackCount === 0 && productCreationRequests.length === 0 && arrivalCorrections.length === 0 && payrollConfirmations.length === 0 && managerPenalties.length === 0 && notices.length === 0 && overtime.length === 0 && corrections.length === 0 && payslips.length === 0 ? <EmptyState description="新的订货确认、在途超期核查、任务审核、到货更正、货品申请、补卡提醒、店长罚单提醒、员工工资单确认提醒、工时审批或需确认公告会显示在这里。" icon={CheckCircle2} title="当前没有待办" /> : null}
+    <ConfirmDialog
+      confirmLabel={inTransitBusyId ? '正在提交…' : '确认提交'}
+      onCancel={() => setInTransitActionItem(null)}
+      onConfirm={() => void submitInTransitResolution()}
+      open={Boolean(inTransitActionItem)}
+      title={
+        inTransitActionItem?.action === 'delay'
+          ? '申报物流延迟'
+          : inTransitActionItem?.action === 'request_cancel'
+            ? '申报缺货 / 退订 / 未到'
+            : '确认漏登记到货'
+      }
+    >
+      {inTransitActionItem ? (
+        <div className="space-y-3">
+          <p className="text-sm font-semibold text-slate-800">货品：{inTransitActionItem.item.product_name_snapshot}</p>
+          <p className="text-xs leading-5 text-slate-600">
+            {inTransitActionItem.action === 'delay'
+              ? '填写延迟说明后，系统将自动顺延最晚到货期限（最多顺延 1 次，再次超期将转交管理员处理）。'
+              : inTransitActionItem.action === 'request_cancel'
+                ? '提交后将进入管理员待办确认队列，由管理员核实并关闭追踪。'
+                : '如果货品已拆封用完确实无法补拍面单和到货照片，可在此登记情况以关闭本条核查。'}
+          </p>
+          <label className="block text-sm font-semibold text-slate-700">
+            情况说明{inTransitActionItem.action === 'confirm_missed_arrival' ? '（选填）' : '（必填）'}
+            <textarea
+              className="ui-input mt-1 min-h-20 py-2 text-sm"
+              onChange={(e) => setInTransitActionItem((curr) => (curr ? { ...curr, note: e.target.value } : null))}
+              placeholder={
+                inTransitActionItem.action === 'delay'
+                  ? '例如：快递仍在派送中，预计后天到达'
+                  : inTransitActionItem.action === 'request_cancel'
+                    ? '例如：供应商通知缺货已取消订单'
+                    : '例如：前两天已到货拆封使用，当时忘登记'
+              }
+              value={inTransitActionItem.note}
+            />
+          </label>
+        </div>
+      ) : null}
+    </ConfirmDialog>
     <ConfirmDialog confirmLabel={feedbackBatchAction === 'confirm_delete' ? '一键同意删除' : '一键标记已读'} danger={feedbackBatchAction === 'confirm_delete'} onCancel={() => setFeedbackBatchAction(null)} onConfirm={() => void runFeedbackBatch()} open={Boolean(feedbackBatchAction)} title={feedbackBatchAction === 'confirm_delete' ? '确认批量删除货品' : '确认批量已读'}>
       <p>{feedbackBatchAction === 'confirm_delete'
         ? `将同意当前 ${productDeletions.length} 条删除申请，并删除对应货品。此操作无法撤销。`

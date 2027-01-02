@@ -2,6 +2,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.51.0
 
 import { DeepSeekClient } from './deepseek-client.ts';
 import { handleAnalyzeInventoryItem, handleCalibrateInventoryRules } from './inventory-ai.ts';
+import { handleParseProcurementOrder } from './procurement-parser.ts';
 import { executeReview, classifyReviewFailure, retryAt } from './review-runner.ts';
 import {
   assertExactObjectKeys,
@@ -17,6 +18,7 @@ export interface HandlerDependencies {
   anonClient: (authorization: string) => Client;
   deepSeekClient: () => Promise<DeepSeekClient>;
   serviceClient: Client;
+  visionClient?: () => Promise<DeepSeekClient>;
   workerSecret?: string;
 }
 
@@ -50,15 +52,26 @@ const rpcData = async <T>(promise: PromiseLike<{ data: unknown; error: { message
   return data as T;
 };
 
+const MAX_DEFAULT_BODY_BYTES = 64_000;
+const MAX_VISION_BODY_BYTES = 6_000_000;
+
 const readJson = async (request: Request) => {
   const length = Number(request.headers.get('content-length') ?? 0);
-  if (Number.isFinite(length) && length > 64_000) throw new Error('Request is too large.');
+  if (Number.isFinite(length) && length > MAX_VISION_BODY_BYTES) throw new Error('Request is too large.');
   try {
     const source = await request.text();
-    if (new TextEncoder().encode(source).length > 64_000) throw new Error('Request is too large.');
-    return JSON.parse(source);
-  } catch {
-    throw new Error('Request body must be valid JSON and no larger than 64 KB.');
+    const byteLength = new TextEncoder().encode(source).length;
+    if (byteLength > MAX_VISION_BODY_BYTES) throw new Error('Request is too large.');
+    const parsed = JSON.parse(source);
+    const isVisionAction = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      && (parsed as Record<string, unknown>).action === 'parse-procurement-image';
+    if (!isVisionAction && byteLength > MAX_DEFAULT_BODY_BYTES) {
+      throw new Error('Request body must be valid JSON and no larger than 64 KB.');
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('64 KB')) throw error;
+    throw new Error('Request body must be valid JSON within allowed size limits.');
   }
 };
 
@@ -231,6 +244,7 @@ export const createAiReviewHandler = (dependencies: HandlerDependencies) => asyn
     payload = assertExactObjectKeys(await readJson(request), [
       'action', 'storeId', 'workflow', 'entityId', 'runId', 'structured', 'limit',
       'taskId', 'productId', 'productName', 'itemContext', 'messages', 'force', 'inventoryTaskId',
+      'imageDataUrls', 'orderText',
     ]);
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : 'Invalid request.' }, 400);
@@ -269,6 +283,16 @@ export const createAiReviewHandler = (dependencies: HandlerDependencies) => asyn
         payload,
         serviceClient: dependencies.serviceClient,
         userClient,
+      });
+      return json(result);
+    }
+    if (action === 'parse-procurement-image') {
+      assertExactObjectKeys(payload, ['action', 'storeId', 'imageDataUrls', 'orderText']);
+      const result = await handleParseProcurementOrder({
+        payload,
+        textClientFactory: dependencies.deepSeekClient,
+        userClient,
+        visionClientFactory: dependencies.visionClient ?? dependencies.deepSeekClient,
       });
       return json(result);
     }

@@ -29,6 +29,7 @@ const AdminSopsPage = lazyWithRetry(routeLoaders.adminSops);
 const AdminArrivalDetailPage = lazyWithRetry(routeLoaders.adminArrivalDetail);
 const AdminArrivalsPage = lazyWithRetry(routeLoaders.adminArrivals);
 const AdminArrivalSummaryPage = lazyWithRetry(routeLoaders.adminArrivalSummary);
+const AdminInTransitPage = lazyWithRetry(routeLoaders.adminInTransit);
 const AdminTaskTemplatesPage = lazyWithRetry(routeLoaders.adminTaskTemplates);
 const AdminTaxAccountingPage = lazyWithRetry(routeLoaders.adminTaxAccounting);
 const AdminV2TaskReviewPage = lazyWithRetry(routeLoaders.adminV2TaskReview);
@@ -143,6 +144,14 @@ export const router = createBrowserRouter([
         element: (
           <ProtectedRoute requireAdmin>
             {withLazy(<AdminArrivalsPage />)}
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: 'admin/arrivals/in-transit',
+        element: (
+          <ProtectedRoute requireAdmin>
+            {withLazy(<AdminInTransitPage />)}
           </ProtectedRoute>
         ),
       },

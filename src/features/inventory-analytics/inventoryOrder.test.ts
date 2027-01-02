@@ -6,10 +6,11 @@ import {
   mergeReorderedSubset,
 } from './inventoryOrder';
 
-const makeItem = (id: string, productId: string | null, name: string) => ({
+const makeItem = (id: string, productId: string | null, name: string, quantity: number | null = 5) => ({
   id,
   product_id: productId,
   product_snapshot: { count_unit: '盒', name, product_code: null, product_id: productId, spec: '' },
+  quantity,
 });
 
 describe('inventoryOrder', () => {
@@ -56,5 +57,40 @@ describe('inventoryOrder', () => {
   it('uses normalized product name key for extra items without product_id', () => {
     const extra = makeItem('item-extra', null, '  临时  草莓  ');
     expect(inventoryItemOrderKey(extra)).toBe('n:临时 草莓');
+  });
+
+  it('places quantity === 0 items at the bottom by default when no manual order exists', () => {
+    const items = [
+      makeItem('1', 'prod-a', '牛奶', 0),
+      makeItem('2', 'prod-b', '蓝莓', 5),
+      makeItem('3', 'prod-c', '燕麦', 0),
+      makeItem('4', 'prod-d', '酸奶', null),
+      makeItem('5', 'prod-e', '糖浆', 2),
+    ];
+    const ordered = applyInventoryViewOrder(items, []);
+    expect(ordered.map((item) => item.product_id)).toEqual([
+      'prod-b',
+      'prod-d',
+      'prod-e',
+      'prod-a',
+      'prod-c',
+    ]);
+  });
+
+  it('gives user manual saved order higher priority than the default zero-quantity bottom rule', () => {
+    const items = [
+      makeItem('1', 'prod-a', '牛奶', 0),
+      makeItem('2', 'prod-b', '蓝莓', 5),
+      makeItem('3', 'prod-unseen-zero', '新品零库存', 0),
+      makeItem('4', 'prod-unseen-pos', '新品有库存', 3),
+    ];
+    // User manually placed prod-a (even though qty is 0) before prod-b
+    const ordered = applyInventoryViewOrder(items, ['p:prod-a', 'p:prod-b']);
+    expect(ordered.map((item) => item.product_id)).toEqual([
+      'prod-a',
+      'prod-b',
+      'prod-unseen-pos',
+      'prod-unseen-zero',
+    ]);
   });
 });

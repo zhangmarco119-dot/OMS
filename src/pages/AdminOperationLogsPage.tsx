@@ -5,6 +5,7 @@ import {
   ClipboardCheck as ClipboardClock,
   ExternalLink,
   Filter,
+  Layers,
   RefreshCw,
   RotateCcw,
   Search,
@@ -20,6 +21,7 @@ import { PageShell } from '../components/layout/PageShell';
 import { EmptyState, ErrorState, FeedbackBanner, SkeletonCard, StatusBadge } from '../components/ui/Feedback';
 import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
+import { mergeConsecutiveOperationLogs } from '../features/operation-logs/smartMergeLogs';
 import { todayInChina } from '../features/payroll/model';
 import { fetchWithCache, getCachedQuery, invalidateQueryCache } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
@@ -85,8 +87,11 @@ const fieldLabels: Record<string, string> = {
   anomaly_alerts_enabled: '异常提醒开关',
   approved_hourly_rate: '审批时薪',
   archived_at: '归档时间',
+  arrival_date: '到货日期',
+  arrival_time: '到货时间',
   as_of_date: '统计截止日',
   calibration_cycle_interval: '标定周期',
+  carrier_name: '配送物流',
   category_code: '货品分类',
   closed_from: '关店日期',
   commission_enabled: '提成开关',
@@ -362,6 +367,7 @@ export function AdminOperationLogsPage() {
   const [endDate, setEndDate] = useRememberedPageState('operation-log-end', '');
   const [excludeActorId, setExcludeActorId] = useRememberedPageState('operation-log-exclude-actor-v2', '');
   const [keyOnly, setKeyOnly] = useRememberedPageState('operation-log-key-only-v2', false);
+  const [smartMerge, setSmartMerge] = useRememberedPageState('operation-log-smart-merge', true);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   useEffect(() => {
@@ -620,7 +626,7 @@ export function AdminOperationLogsPage() {
     }
   };
 
-  // Group logs by China calendar date for crisp timeline scanning
+  // Group logs by China calendar date and optionally smart-merge consecutive repeated entries
   const groupedDays = useMemo(() => {
     const groups: Array<{ date: string; label: string; rows: OperationLog[] }> = [];
     const byDate = new Map<string, OperationLog[]>();
@@ -634,8 +640,33 @@ export function AdminOperationLogsPage() {
         groups.push({ date: dateKey, label: formatDateGroupHeader(dateKey, today), rows: nextList });
       }
     }
-    return groups;
-  }, [items, today]);
+    return groups.map((group) => ({
+      ...group,
+      entries: smartMerge
+        ? mergeConsecutiveOperationLogs(group.rows, { labelResolver: actionLabel })
+        : group.rows.map((row) => ({
+            actionSteps: [{ count: 1, label: actionLabel(row) }],
+            count: 1,
+            earliestAt: row.occurred_at,
+            isMerged: false,
+            key: row.id,
+            latestAt: row.occurred_at,
+            mergedChangedFields: Array.isArray(row.metadata.changedFields)
+              ? row.metadata.changedFields.map(String)
+              : [],
+            netAfterStatus: typeof row.metadata.afterStatus === 'string' ? row.metadata.afterStatus : '',
+            netBeforeStatus: typeof row.metadata.beforeStatus === 'string' ? row.metadata.beforeStatus : '',
+            primaryRow: row,
+            rows: [row],
+          })),
+    }));
+  }, [items, smartMerge, today]);
+
+  const totalCardCount = useMemo(
+    () => groupedDays.reduce((sum, group) => sum + group.entries.length, 0),
+    [groupedDays],
+  );
+  const collapsedCount = items.length - totalCardCount;
 
   const loadedKeyCount = useMemo(
     () => items.filter((r) => r.operation !== 'viewed' && r.operation !== 'login').length,
@@ -788,6 +819,20 @@ export function AdminOperationLogsPage() {
               不看自己
             </button>
           ) : null}
+
+          <button
+            aria-pressed={smartMerge}
+            className={`inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+              smartMerge
+                ? 'border-indigo-500 bg-indigo-500 text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+            onClick={() => setSmartMerge((current) => !current)}
+            type="button"
+          >
+            <Layers aria-hidden="true" className="h-3 w-3" />
+            智能合并
+          </button>
         </div>
 
         {/* Active Advanced Filter Pills */}
@@ -932,9 +977,15 @@ export function AdminOperationLogsPage() {
         <>
           {/* Compact Summary Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500">
-            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
               <span className="font-semibold text-slate-700">共 {total} 条记录</span>
-              <span>已载入 {items.length} 条（业务变更 {loadedKeyCount} · 查看/登录 {loadedViewCount}）</span>
+              {smartMerge && collapsedCount > 0 ? (
+                <span className="font-medium text-indigo-700">
+                  已载入 {items.length} 条 → 合并为 {totalCardCount} 组（折叠 {collapsedCount} 条连续重复）
+                </span>
+              ) : (
+                <span>已载入 {items.length} 条（业务变更 {loadedKeyCount} · 查看/登录 {loadedViewCount}）</span>
+              )}
             </div>
             <span className="tabular-nums text-slate-400">
               {refreshing ? '更新中…' : lastUpdatedAt ? `更新于 ${lastUpdatedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', hour12: false, minute: '2-digit', second: '2-digit' })}` : ''}
@@ -947,22 +998,34 @@ export function AdminOperationLogsPage() {
               <section className="space-y-1.5" key={group.date}>
                 <div className="flex items-center justify-between px-1">
                   <h2 className="text-xs font-bold text-slate-600">{group.label}</h2>
-                  <span className="text-[11px] tabular-nums text-slate-400">{group.rows.length} 条</span>
+                  <span className="text-[11px] tabular-nums text-slate-400">
+                    {smartMerge && group.entries.length < group.rows.length
+                      ? `${group.entries.length} 组（原 ${group.rows.length} 条）`
+                      : `${group.rows.length} 条`}
+                  </span>
                 </div>
 
                 <div className="space-y-1.5">
-                  {group.rows.map((row) => {
-                    const expanded = expandedId === row.id;
+                  {group.entries.map((entry) => {
+                    const row = entry.primaryRow;
+                    const expanded = expandedId === entry.key;
                     const style = actionVisualStyle(row);
                     const label = actionLabel(row);
                     const storeName = auth.availableStores.find((store) => store.id === row.store_id)?.name
                       ?? (typeof row.metadata.storeName === 'string' ? row.metadata.storeName : '');
-                    const beforeStatus = typeof row.metadata.beforeStatus === 'string' ? row.metadata.beforeStatus : '';
-                    const afterStatus = typeof row.metadata.afterStatus === 'string' ? row.metadata.afterStatus : '';
-                    const hasStatusTransition = Boolean(beforeStatus && afterStatus && beforeStatus !== afterStatus);
+                    const hasStatusTransition = Boolean(
+                      entry.netBeforeStatus && entry.netAfterStatus && entry.netBeforeStatus !== entry.netAfterStatus,
+                    );
+                    const timeText = entry.isMerged && entry.earliestAt !== entry.latestAt
+                      ? `${formatClockTime(entry.earliestAt).slice(0, 5)}–${formatClockTime(entry.latestAt).slice(0, 5)}`
+                      : formatClockTime(entry.latestAt);
+                    const stepSummaryText = entry.isMerged
+                      ? entry.actionSteps.map((s) => (s.count > 1 ? `${s.label}×${s.count}` : s.label)).join(' → ')
+                      : '';
                     const entityLink = getEntityLink(row);
                     const detailEntries = Object.entries(row.metadata).filter(
                       ([key, value]) => !HIDDEN_METADATA_KEYS.has(key)
+                        && !(entry.isMerged && key === 'changedFields')
                         && value != null
                         && value !== ''
                         && !(Array.isArray(value) && value.length === 0),
@@ -971,21 +1034,21 @@ export function AdminOperationLogsPage() {
                     return (
                       <article
                         className={`ui-card overflow-hidden border-l-4 ${style.border} px-3 py-2.5 transition hover:border-slate-300`}
-                        key={row.id}
+                        key={entry.key}
                       >
                         <div
                           className="cursor-pointer"
-                          onClick={() => setExpandedId(expanded ? null : row.id)}
+                          onClick={() => setExpandedId(expanded ? null : entry.key)}
                           role="button"
                           tabIndex={0}
                           onKeyDown={(event) => {
                             if (event.key === 'Enter' || event.key === ' ') {
                               event.preventDefault();
-                              setExpandedId(expanded ? null : row.id);
+                              setExpandedId(expanded ? null : entry.key);
                             }
                           }}
                         >
-                          {/* Row 1: Actor + Role + Action + Clock Time */}
+                          {/* Row 1: Actor + Role + Action + Merged Count + Clock Time */}
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                               <b className="truncate text-xs font-bold text-slate-900 sm:text-sm">{row.actor_name_snapshot}</b>
@@ -995,9 +1058,14 @@ export function AdminOperationLogsPage() {
                               <StatusBadge className="shrink-0 whitespace-nowrap !px-1.5 !py-0 !text-[10px] !leading-4" tone={style.badge}>
                                 {label}
                               </StatusBadge>
+                              {entry.isMerged ? (
+                                <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-indigo-50 px-1.5 py-0 text-[10px] font-bold leading-4 text-indigo-700 ring-1 ring-indigo-200/80 tabular-nums">
+                                  共 {entry.count} 次
+                                </span>
+                              ) : null}
                             </div>
                             <div className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-slate-400">
-                              <span>{formatClockTime(row.occurred_at)}</span>
+                              <span>{timeText}</span>
                               {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                             </div>
                           </div>
@@ -1007,8 +1075,8 @@ export function AdminOperationLogsPage() {
                             {moduleLabels[row.module] ?? row.module} · {row.summary}
                           </p>
 
-                          {/* Row 3: Compact Store & Status Transition Meta */}
-                          {storeName || hasStatusTransition ? (
+                          {/* Row 3: Compact Store, Status Transition & Merged Steps Meta */}
+                          {storeName || hasStatusTransition || stepSummaryText ? (
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                               {storeName ? (
                                 <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
@@ -1017,9 +1085,14 @@ export function AdminOperationLogsPage() {
                               ) : null}
                               {hasStatusTransition ? (
                                 <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  {valueLabels[beforeStatus] ?? beforeStatus}
+                                  {valueLabels[entry.netBeforeStatus] ?? entry.netBeforeStatus}
                                   <ChevronRight className="h-2.5 w-2.5" />
-                                  {valueLabels[afterStatus] ?? afterStatus}
+                                  {valueLabels[entry.netAfterStatus] ?? entry.netAfterStatus}
+                                </span>
+                              ) : null}
+                              {stepSummaryText ? (
+                                <span className="rounded-md bg-indigo-50/80 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
+                                  {stepSummaryText}
                                 </span>
                               ) : null}
                             </div>
@@ -1034,19 +1107,57 @@ export function AdminOperationLogsPage() {
                               <dd className="break-all font-medium text-slate-800">
                                 {row.actor_name_snapshot}{row.actor_username_snapshot ? ` (@${row.actor_username_snapshot})` : ''}
                               </dd>
-                              <dt className="text-slate-400">发生时间</dt>
+                              <dt className="text-slate-400">{entry.isMerged ? '时间范围' : '发生时间'}</dt>
                               <dd className="tabular-nums text-slate-700">
-                                {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' }).format(new Date(row.occurred_at))}
+                                {entry.isMerged && entry.earliestAt !== entry.latestAt
+                                  ? `${formatClockTime(entry.earliestAt)} – ${formatClockTime(entry.latestAt)}（共 ${entry.count} 条连续记录）`
+                                  : new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' }).format(new Date(row.occurred_at))}
                               </dd>
                               <dt className="text-slate-400">模块动作</dt>
-                              <dd className="text-slate-700">{moduleLabels[row.module] ?? row.module} · {label}</dd>
+                              <dd className="text-slate-700">{moduleLabels[row.module] ?? row.module} · {entry.isMerged ? stepSummaryText : label}</dd>
+                              {entry.isMerged && entry.mergedChangedFields.length > 0 ? (
+                                <>
+                                  <dt className="text-slate-400">累计变更</dt>
+                                  <dd className="break-all text-slate-700">
+                                    {entry.mergedChangedFields.map((f) => fieldLabels[f] ?? f).join('、')}
+                                  </dd>
+                                </>
+                              ) : null}
                               {detailEntries.map(([key, value]) => (
-                                <div className="contents" key={`${row.id}-${key}`}>
+                                <div className="contents" key={`${entry.key}-${key}`}>
                                   <dt className="text-slate-400">{metadataLabels[key] ?? key}</dt>
                                   <dd className="break-all text-slate-700">{metadataValue(key, value)}</dd>
                                 </div>
                               ))}
                             </dl>
+
+                            {/* Sub-timeline listing each raw event inside a merged card */}
+                            {entry.isMerged ? (
+                              <div className="mt-2.5 rounded-lg border border-slate-200/80 bg-white p-2">
+                                <p className="mb-1.5 text-[11px] font-bold text-slate-700">合并明细（按时间倒序）</p>
+                                <ol className="space-y-1">
+                                  {entry.rows.map((sub) => {
+                                    const subLabel = actionLabel(sub);
+                                    const subBefore = typeof sub.metadata.beforeStatus === 'string' ? sub.metadata.beforeStatus : '';
+                                    const subAfter = typeof sub.metadata.afterStatus === 'string' ? sub.metadata.afterStatus : '';
+                                    const subTransition = subBefore && subAfter && subBefore !== subAfter
+                                      ? `${valueLabels[subBefore] ?? subBefore}→${valueLabels[subAfter] ?? subAfter}`
+                                      : '';
+                                    const subFields = Array.isArray(sub.metadata.changedFields)
+                                      ? sub.metadata.changedFields.map((f) => fieldLabels[String(f)] ?? String(f)).join('、')
+                                      : '';
+                                    return (
+                                      <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] leading-4 text-slate-600" key={sub.id}>
+                                        <span className="shrink-0 tabular-nums text-slate-400">{formatClockTime(sub.occurred_at)}</span>
+                                        <b className="shrink-0 text-slate-800">{subLabel}</b>
+                                        {subTransition ? <span className="text-amber-700">{subTransition}</span> : null}
+                                        {subFields ? <span className="truncate text-slate-500">改：{subFields}</span> : null}
+                                      </li>
+                                    );
+                                  })}
+                                </ol>
+                              </div>
+                            ) : null}
 
                             {/* Quick Drill-Down & Original Record Jump */}
                             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2">

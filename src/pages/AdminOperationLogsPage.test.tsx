@@ -100,3 +100,47 @@ it('supports quick date presets, exclude-self toggle, expandable details, and di
   fireEvent.click(screen.getByRole('button', { name: '今天' }));
   await waitFor(() => expect(loadOperationLogs).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ startDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), endDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }), 0));
 });
+
+it('smart-merges consecutive duplicate arrival logs by default, expands raw timeline, and toggles off cleanly', async () => {
+  const base = {
+    actor_employment_type_snapshot: 'full_time' as const,
+    actor_id: 'staff-xie',
+    actor_name_snapshot: '谢中旭',
+    actor_role_snapshot: 'staff' as const,
+    actor_username_snapshot: 'xie',
+    entity_id: 'arr-191',
+    entity_type: 'arrival_reports',
+    module: 'arrival',
+    operation: 'updated' as const,
+    store_id: 'store-1',
+    summary: 'ARR-20270102-00000191',
+  };
+  vi.mocked(loadOperationLogs).mockResolvedValue({
+    hasMore: false,
+    items: [
+      { ...base, id: 'r4', occurred_at: '2027-01-02T07:45:38Z', metadata: { afterStatus: 'submitted', beforeStatus: 'draft', changedFields: ['status'], storeName: '五道口店' } },
+      { ...base, id: 'r3', occurred_at: '2027-01-02T07:45:26Z', metadata: { afterStatus: 'draft', beforeStatus: 'draft', changedFields: ['note'], storeName: '五道口店' } },
+      { ...base, id: 'r2', occurred_at: '2027-01-02T07:45:14Z', metadata: { afterStatus: 'draft', beforeStatus: 'draft', changedFields: ['arrival_time'], storeName: '五道口店' } },
+      { ...base, id: 'r1', occurred_at: '2027-01-02T07:43:10Z', metadata: { afterStatus: 'draft', beforeStatus: 'draft', changedFields: ['carrier_name'], storeName: '五道口店' } },
+    ],
+    nextCursor: null,
+    rawCount: 4,
+    total: 4,
+  });
+
+  render(<MemoryRouter><AdminOperationLogsPage /></MemoryRouter>);
+  expect(await screen.findByText('共 4 次')).toBeVisible();
+  expect(screen.getAllByText('到货 · ARR-20270102-00000191')).toHaveLength(1);
+  expect(screen.getByText('修改×3 → 提交')).toBeVisible();
+  expect(screen.getByText('已载入 4 条 → 合并为 1 组（折叠 3 条连续重复）')).toBeVisible();
+
+  // Expand merged card to inspect individual sub-timeline
+  fireEvent.click(screen.getByText('到货 · ARR-20270102-00000191'));
+  expect(screen.getByText('合并明细（按时间倒序）')).toBeVisible();
+  expect(screen.getByText('15:43:10')).toBeVisible();
+  expect(screen.getByText('15:45:38')).toBeVisible();
+
+  // Toggle smart merge OFF -> all 4 raw cards display separately
+  fireEvent.click(screen.getByRole('button', { name: '智能合并' }));
+  expect(screen.getAllByText('到货 · ARR-20270102-00000191')).toHaveLength(4);
+});

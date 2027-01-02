@@ -4,8 +4,35 @@ import type { Database, Json } from '../types/database';
 type Client = SupabaseClient<Database>;
 type Row = Database['public']['Tables']['system_operation_logs']['Row'];
 export type OperationLog = Omit<Row, 'metadata'> & { metadata: Record<string, Json | undefined> };
-export type OperationLogFilters = { actorId?: string; endDate?: string; excludeActorId?: string; keyOnly?: boolean; module?: string; operation?: string; search?: string; startDate?: string; storeId?: string };
-export interface OperationLogActor { displayName: string; employmentType: 'full_time' | 'part_time' | null; id: string; role: 'staff' | 'manager' | 'admin' | 'system'; username: string }
+export type OperationLogFilters = {
+  actorId?: string;
+  endDate?: string;
+  excludeActorId?: string;
+  keyOnly?: boolean;
+  module?: string;
+  operation?: string;
+  search?: string;
+  startDate?: string;
+  storeId?: string;
+};
+export interface OperationLogCursor {
+  id: string;
+  occurredAt: string;
+}
+export interface OperationLogPageResult {
+  hasMore: boolean;
+  items: OperationLog[];
+  nextCursor: OperationLogCursor | null;
+  rawCount: number;
+  total: number;
+}
+export interface OperationLogActor {
+  displayName: string;
+  employmentType: 'full_time' | 'part_time' | null;
+  id: string;
+  role: 'staff' | 'manager' | 'admin' | 'system';
+  username: string;
+}
 export interface SystemActivityInput {
   context?: Record<string, Json | undefined>;
   module: 'auth' | 'attendance' | 'payroll';
@@ -19,6 +46,7 @@ export const OPERATION_LOGS_CHANGED_EVENT = 'storehub:operation-logs-changed';
 
 const metadata = (value: Json): Record<string, Json | undefined> => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const objectAt = (value: Json): Record<string, Json | undefined> => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+
 export function uniqueOperationLogs(rows: OperationLog[]): OperationLog[] {
   const seen = new Set<string>();
   return rows.filter((row) => {
@@ -73,8 +101,28 @@ export async function loadOperationLogActors(client: Client): Promise<OperationL
   });
 }
 
-export async function loadOperationLogs(client: Client, filters: OperationLogFilters, offset = 0) {
-  let query = client.from('system_operation_logs').select('*', { count: 'exact' }).order('occurred_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + pageSize - 1);
+export async function loadOperationLogs(
+  client: Client,
+  filters: OperationLogFilters,
+  offsetOrOptions: number | { cursor?: OperationLogCursor | null; offset?: number } = 0,
+): Promise<OperationLogPageResult> {
+  const offset = typeof offsetOrOptions === 'number' ? offsetOrOptions : (offsetOrOptions.offset ?? 0);
+  const cursor = typeof offsetOrOptions === 'number' ? null : (offsetOrOptions.cursor ?? null);
+
+  let query = client
+    .from('system_operation_logs')
+    .select('*', { count: cursor ? 'planned' : 'exact' })
+    .order('occurred_at', { ascending: false })
+    .order('id', { ascending: false });
+
+  if (cursor) {
+    query = query
+      .or(`occurred_at.lt.${cursor.occurredAt},and(occurred_at.eq.${cursor.occurredAt},id.lt.${cursor.id})`)
+      .limit(pageSize);
+  } else {
+    query = query.range(offset, offset + pageSize - 1);
+  }
+
   if (filters.storeId) query = query.eq('store_id', filters.storeId);
   if (filters.actorId) query = query.eq('actor_id', filters.actorId);
   if (filters.excludeActorId && !filters.actorId) query = query.neq('actor_id', filters.excludeActorId);
@@ -85,10 +133,21 @@ export async function loadOperationLogs(client: Client, filters: OperationLogFil
   if (filters.endDate) query = query.lte('occurred_at', `${filters.endDate}T23:59:59+08:00`);
   if (filters.search?.trim()) {
     const safe = filters.search.trim().replace(/[,%()]/g, ' ');
-    query = query.or(`actor_name_snapshot.ilike.%${safe}%,actor_username_snapshot.ilike.%${safe}%,summary.ilike.%${safe}%`);
+    query = query.or(
+      `actor_name_snapshot.ilike.%${safe}%,actor_username_snapshot.ilike.%${safe}%,summary.ilike.%${safe}%`,
+    );
   }
+
   const { data, error, count } = await query;
   if (error) throw new Error(error.message);
   const rows = (data ?? []).map((row) => ({ ...row, metadata: metadata(row.metadata) })) as OperationLog[];
-  return { items: rows, rawCount: rows.length, total: count ?? 0 };
+  const lastRow = rows[rows.length - 1] ?? null;
+  const total = count ?? rows.length;
+  return {
+    hasMore: cursor ? rows.length >= pageSize : offset + rows.length < total,
+    items: rows,
+    nextCursor: lastRow ? { id: lastRow.id, occurredAt: lastRow.occurred_at } : null,
+    rawCount: rows.length,
+    total,
+  };
 }

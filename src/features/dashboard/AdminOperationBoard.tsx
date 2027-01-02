@@ -23,6 +23,7 @@ import { SegmentedControl } from '../../components/ui/FormField';
 import { SectionCard } from '../../components/ui/Surface';
 import { useAuth } from '../auth/AuthContext';
 import { formatMoney, todayInChina, type AdminPayrollSummary } from '../payroll/model';
+import { defaultPayrollViewMonth } from '../payroll/monthSelection';
 import { fetchWithCache, getCachedQuery, invalidateQueryCache, todoSummaryCacheKey } from '../../lib/queryCache';
 import { prefetchRoute } from '../../lib/routePrefetch';
 import { supabase } from '../../lib/supabase';
@@ -116,7 +117,7 @@ export function AdminOperationBoard() {
   const coreCacheKey = profileId ? `admin-board-core-v2:${profileId}:${today}` : '';
   const todoKey = profileId ? todoSummaryCacheKey({ isAdmin: true, profileId }) : '';
 
-  const [selectedPayrollMonth, setSelectedPayrollMonth] = useState<string>(currentMonth);
+  const [selectedPayrollMonth, setSelectedPayrollMonth] = useState<string>(() => defaultPayrollViewMonth(today));
   const [period, setPeriod] = useState<BoardPeriod>('7d');
 
   const payrollRange = useMemo(() => {

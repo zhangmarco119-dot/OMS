@@ -4,6 +4,7 @@ import { SectionCard } from '../../components/ui/Surface';
 import { formatMoney, type PayrollEstimate } from './model';
 import { PayrollReferenceWatermark } from './PayrollReferenceWatermark';
 import { PayrollDeductionRow } from './PayrollDeductionDetails';
+import { PayrollOvertimeRow, PayrollWorkHoursBreakdown } from './PayrollWorkHoursDetails';
 
 const monthLabel = (month: string) => {
   const [year, value] = month.slice(0, 7).split('-');
@@ -38,7 +39,27 @@ export function PayrollStatementView({ adminNote = '', estimate, payrollMonth }:
       <p className="mt-1 text-sm text-slate-500">{estimate.displayName}</p>
     </header>
     <div className="px-4 py-2">
-      {earnings.filter(([label, amount]) => amount !== 0 || label === '节假日补贴').map(([label, amount], index) => <div className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm" key={`${label}-${index}`}><span className="text-slate-600">{label}</span><b className="tabular-nums text-slate-900">{formatMoney(amount)}</b></div>)}
+      {earnings.filter(([label, amount]) => amount !== 0 || label === '节假日补贴').map(([label, amount], index) => (
+        label === '延时工作补贴' ? (
+          <PayrollOvertimeRow
+            estimate={estimate}
+            key={`${label}-${index}`}
+            label="延时工作补贴"
+            month={payrollMonth}
+            total={amount}
+          />
+        ) : (
+          <div className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm" key={`${label}-${index}`}>
+            <span className="text-slate-600">{label}</span>
+            <b className="tabular-nums text-slate-900">{formatMoney(amount)}</b>
+          </div>
+        )
+      ))}
+      {estimate.employmentType === 'part_time' ? (
+        <div className="border-b border-slate-100 py-3">
+          <PayrollWorkHoursBreakdown estimate={estimate} kind="part_time" month={payrollMonth} title="兼职工时明细" />
+        </div>
+      ) : null}
       {estimate.hasMultiplePerformanceStores ? <div className="border-b border-slate-100 py-2.5"><p className="text-xs text-slate-500">门店绩效等级</p><div className="mt-1.5 flex flex-wrap gap-1.5">{(estimate.performanceStores ?? []).map((item) => <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900" key={item.storeId}>{item.storeName} · {item.grade} 级</span>)}</div></div> : null}
       <div className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm"><span className="text-slate-600">个税扣除</span><b className="tabular-nums text-rose-700">{estimate.individualIncomeTax ? `-${formatMoney(estimate.individualIncomeTax)}` : formatMoney(0)}</b></div>
       <PayrollDeductionRow detailsTitle="其他扣款明细" emptyMessage="本期没有其他扣款记录。" estimate={estimate} label="其他扣款" total={otherDeductions} />

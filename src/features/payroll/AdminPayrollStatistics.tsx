@@ -14,7 +14,7 @@ import { useRememberedPageState } from '../../lib/useRememberedPageState';
 import { loadPayrollStatistics, type PayrollStatistics, type PayrollStatisticsEmployee, type PayrollStatisticsPeriod } from '../../services/payroll-statistics.service';
 import { PayrollEstimateView } from './PayrollEstimateView';
 import { PayrollStatementView } from './PayrollStatementView';
-import { payrollMonthEndDate } from './monthSelection';
+import { defaultPayrollViewMonth, payrollMonthEndDate } from './monthSelection';
 import { downloadPayrollStatisticsImage } from './payrollStatisticsImage';
 import { formatMoney, todayInChina } from './model';
 
@@ -23,7 +23,6 @@ type Feedback = { message: string; title: string; tone: ActionFeedbackTone };
 
 const STATS_STALE_MS = 45_000;
 const percent = (value: number | null) => value == null ? '—' : `${(value * 100).toFixed(2)}%`;
-const currentMonth = () => todayInChina().slice(0, 7);
 const monthRange = (month: string) => ({ from: `${month}-01`, to: payrollMonthEndDate(month, todayInChina()) });
 
 const formatHoursBreakdown = (attendanceHours: number, overtimeHours: number) => {
@@ -35,26 +34,32 @@ const formatHoursBreakdown = (attendanceHours: number, overtimeHours: number) =>
 
 export function AdminPayrollStatistics() {
   const today = todayInChina();
+  const defaultMonth = defaultPayrollViewMonth(today);
   const [params, setParams] = useSearchParams();
   const backToEmployee = useBusinessBack('/app/admin/payroll?tab=statistics');
   const backToEmployeeList = useBusinessBack('/app/admin/payroll?tab=statistics');
   const [mode, setMode] = useRememberedPageState<RangeMode>('payroll-statistics-mode', 'month');
-  const [month, setMonth] = useRememberedPageState('payroll-statistics-month', currentMonth());
+  const [month, setMonth] = useRememberedPageState('payroll-statistics-month', defaultMonth);
   const [day, setDay] = useRememberedPageState('payroll-statistics-day', today);
-  const [customFrom, setCustomFrom] = useRememberedPageState('payroll-statistics-from', `${currentMonth()}-01`);
-  const [customTo, setCustomTo] = useRememberedPageState('payroll-statistics-to', today);
+  const [customFrom, setCustomFrom] = useRememberedPageState('payroll-statistics-from', `${defaultMonth}-01`);
+  const [customTo, setCustomTo] = useRememberedPageState('payroll-statistics-to', payrollMonthEndDate(defaultMonth, today));
 
   const computedInitialRange = useMemo(() => {
+    const queryFrom = params.get('from');
+    const queryTo = params.get('to');
+    if (queryFrom && queryTo && /^\d{4}-\d{2}-\d{2}$/.test(queryFrom) && /^\d{4}-\d{2}-\d{2}$/.test(queryTo) && queryFrom <= queryTo && queryTo <= today) {
+      return { from: queryFrom, to: queryTo };
+    }
     const candidate = mode === 'day'
       ? { from: day, to: day }
       : mode === 'month'
         ? monthRange(month)
         : { from: customFrom, to: customTo };
     if (!candidate.from || !candidate.to || candidate.from > candidate.to || candidate.to > today) {
-      return monthRange(currentMonth());
+      return monthRange(defaultMonth);
     }
     return candidate;
-  }, [customFrom, customTo, day, mode, month, today]);
+  }, [customFrom, customTo, day, defaultMonth, mode, month, params, today]);
 
   const [range, setRange] = useState(computedInitialRange);
   const initialCacheKey = `payroll-stats:${computedInitialRange.from}:${computedInitialRange.to}`;

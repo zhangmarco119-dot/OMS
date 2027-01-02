@@ -20,7 +20,7 @@ import { AdminPayrollCustomItems } from '../features/payroll/AdminPayrollCustomI
 import { PayrollCustomItemsEditor } from '../features/payroll/PayrollCustomItemsEditor';
 import type { PayrollCustomItem } from '../features/payroll/model';
 import { PayrollStatementView } from '../features/payroll/PayrollStatementView';
-import { payrollMonthEndDate } from '../features/payroll/monthSelection';
+import { defaultPayrollViewAsOf, defaultPayrollViewMonth, payrollMonthEndDate } from '../features/payroll/monthSelection';
 import { formatMoney, todayInChina, type AdminPayrollSummary } from '../features/payroll/model';
 import { useAuth } from '../features/auth/AuthContext';
 import { usePenaltyImages } from '../features/payroll/usePenaltyImages';
@@ -96,7 +96,7 @@ function PayrollPayslipManager() {
   type Action = { item: Payslip; type: 'send' | 'withdraw' };
   const closePayslipChild = useBusinessBack('/app/admin/payroll?tab=payslips');
   const [routeParams, setRouteParams] = useSearchParams();
-  const [month, setMonth] = useRememberedPageState('payslip-month', todayInChina().slice(0, 7));
+  const [month, setMonth] = useRememberedPageState('payslip-month', defaultPayrollViewMonth(todayInChina()));
   const [scope, setScope] = useRememberedPageState<'all' | 'single'>('payslip-scope', 'all');
   const [profileId, setProfileId] = useRememberedPageState('payslip-profile', '');
   const [profiles, setProfiles] = useState<Awaited<ReturnType<typeof loadPayrollProfiles>>>([]);
@@ -289,7 +289,7 @@ function PayrollOverview() {
   const auth = useAuth(); const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const backToPayrollList = useBusinessBack('/app/admin/payroll?tab=overview');
-  const asOf = params.get('date') || todayInChina(); const storeId = params.get('store') || ''; const search = params.get('q') || ''; const employeeId = params.get('employee') || '';
+  const asOf = params.get('date') || defaultPayrollViewAsOf(todayInChina()); const storeId = params.get('store') || ''; const search = params.get('q') || ''; const employeeId = params.get('employee') || '';
   const selectedMonth = asOf.slice(0, 7);
   const [result, setResult] = useState<AdminPayrollSummary | null>(null); const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const update = (key: string, value: string, replace = true) => { const next = new URLSearchParams(params); if (value) next.set(key, value); else next.delete(key); setParams(next, { replace }); };
@@ -319,7 +319,7 @@ function EmployeeRules() {
   const [params] = useSearchParams(); const requestedProfileId = params.get('profile') || '';
   const [form, setForm] = useState(ruleToForm(undefined, [], [], [])); const [feedback, setFeedback] = useState<Feedback | null>(null); const [busy, setBusy] = useState(false);
   const [attendanceAllocation, setAttendanceAllocation] = useState(emptyAttendanceAllocationForm); const [attendanceAllocationBusy, setAttendanceAllocationBusy] = useState(false);
-  const [performanceMonth, setPerformanceMonth] = useRememberedPageState('employee-performance-month', todayInChina().slice(0, 7));
+  const [performanceMonth, setPerformanceMonth] = useRememberedPageState('employee-performance-month', defaultPayrollViewMonth(todayInChina()));
   const [monthlyPerformance, setMonthlyPerformance] = useState<MonthlyPerformanceForm[]>([]);
   const [defaultPerformanceGrade, setDefaultPerformanceGrade] = useState<PayrollMonthlyStoreSetting['grade']>(null);
   const [finalPerformanceMode, setFinalPerformanceMode] = useState<'automatic' | 'override'>('automatic');

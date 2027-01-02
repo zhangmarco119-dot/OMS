@@ -7,6 +7,12 @@ import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialo
 import { ConfirmDialog, MobileActionBar } from '../components/ui/Actions';
 import { FeedbackBanner, LoadingState } from '../components/ui/Feedback';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { InventoryStatusFilterBar } from '../features/inventory-analytics/InventoryStatusFilterBar';
+import {
+  buildInventoryStatusFilterOptions,
+  matchesInventoryStatusFilter,
+  type InventoryStatusFilterKey,
+} from '../features/inventory-analytics/inventoryStatusFilter';
 import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
@@ -61,7 +67,7 @@ export function AdminV2TaskReviewPage() {
   const [showWithdrawConfirm, setShowWithdrawConfirm] = useState(false);
   const [reviewAllowed, setReviewAllowed] = useState(false);
   const [selectedInsightItemId, setSelectedInsightItemId] = useState<string | null>(null);
-  const [onlyAnomalies, setOnlyAnomalies] = useState(false);
+  const [activeStatusFilter, setActiveStatusFilter] = useState<InventoryStatusFilterKey | null>(null);
 
   const inventoryInsights = useInventoryPeriodInsights({
     enabled: Boolean(detail?.task.requires_inventory && linkedInventory && detail.task.store_id),
@@ -76,14 +82,21 @@ export function AdminV2TaskReviewPage() {
     Boolean(detail?.task.requires_inventory && linkedInventory),
   );
 
+  const inventoryStatusOptions = useMemo(() => {
+    if (auth.profile?.role !== 'admin' || !inventoryInsights.settings.anomaly_alerts_enabled || !linkedInventory) return [];
+    return buildInventoryStatusFilterOptions(
+      linkedInventory.items.map((item) => item.id),
+      inventoryInsights.insightsByItemId,
+    );
+  }, [auth.profile?.role, inventoryInsights.insightsByItemId, inventoryInsights.settings.anomaly_alerts_enabled, linkedInventory]);
+
   const visibleLinkedInventoryItems = useMemo(() => {
     const ordered = applyInventoryViewOrder(linkedInventory?.items ?? [], inventoryViewOrder.orderedKeys);
-    if (!onlyAnomalies) return ordered;
-    return ordered.filter((inventoryItem) => {
-      const diag = inventoryInsights.insightsByItemId[inventoryItem.id]?.diagnosis;
-      return diag ? diag.severity !== 'normal' : false;
-    });
-  }, [inventoryInsights.insightsByItemId, inventoryViewOrder.orderedKeys, linkedInventory?.items, onlyAnomalies]);
+    if (!activeStatusFilter) return ordered;
+    return ordered.filter((inventoryItem) => (
+      matchesInventoryStatusFilter(inventoryInsights.insightsByItemId[inventoryItem.id], activeStatusFilter)
+    ));
+  }, [activeStatusFilter, inventoryInsights.insightsByItemId, inventoryViewOrder.orderedKeys, linkedInventory?.items]);
 
   const linkedInventoryIds = useMemo(
     () => visibleLinkedInventoryItems.map((item) => item.id),
@@ -248,19 +261,46 @@ export function AdminV2TaskReviewPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {isAdmin && inventoryInsights.settings.anomaly_alerts_enabled && (inventoryInsights.summary.criticalCount + inventoryInsights.summary.warningCount) > 0 ? (
-              <button
-                className={`min-h-7 rounded-full px-2.5 text-xs font-bold ${onlyAnomalies ? 'bg-red-600 text-white' : 'bg-red-50 text-red-700 ring-1 ring-red-200'}`}
-                onClick={() => setOnlyAnomalies((current) => !current)}
-                type="button"
-              >
-                {onlyAnomalies ? '显示全部' : `异常 ${inventoryInsights.summary.criticalCount + inventoryInsights.summary.warningCount}`}
-              </button>
+            {linkedInventory ? (
+              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-600">
+                {activeStatusFilter ? `${visibleLinkedInventoryItems.length} / ${linkedInventory.items.length} 项` : `${linkedInventory.items.length} 项`}
+              </span>
             ) : null}
-            {linkedInventory ? <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{linkedInventory.items.length} 项</span> : null}
           </div>
         </div>
-        {isReviewable && linkedInventory && !inventorySelectionMode ? <button className="ui-button-secondary mt-3 w-full" onClick={() => setInventorySelectionMode(true)} type="button">选择需要重新点货的货品</button> : null}
+        {linkedInventory && inventoryStatusOptions.length > 0 ? (
+          <div className="mt-2.5">
+            <InventoryStatusFilterBar
+              activeStatus={activeStatusFilter}
+              onSelectStatus={setActiveStatusFilter}
+              options={inventoryStatusOptions}
+              totalCount={linkedInventory.items.length}
+            />
+          </div>
+        ) : null}
+        {isReviewable && linkedInventory && !inventorySelectionMode ? <button className="ui-button-secondary mt-2.5 w-full" onClick={() => setInventorySelectionMode(true)} type="button">选择需要重新点货的货品</button> : null}
+        {isReviewable && linkedInventory && inventorySelectionMode && visibleLinkedInventoryItems.length > 0 ? (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-brand-50/70 px-3 py-2 text-xs">
+            <span className="font-semibold text-brand-900">已选 {selectedInventoryIds.length} 项</span>
+            <button
+              className="rounded-lg bg-white px-2.5 py-1 font-bold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
+              onClick={() => {
+                const visibleIds = visibleLinkedInventoryItems.map((item) => item.id);
+                const allVisibleSelected = visibleIds.every((id) => selectedInventoryIds.includes(id));
+                setSelectedInventoryIds((current) => (
+                  allVisibleSelected
+                    ? current.filter((id) => !visibleIds.includes(id))
+                    : Array.from(new Set([...current, ...visibleIds]))
+                ));
+              }}
+              type="button"
+            >
+              {visibleLinkedInventoryItems.every((item) => selectedInventoryIds.includes(item.id))
+                ? '取消全选当前'
+                : `全选当前 (${visibleLinkedInventoryItems.length})`}
+            </button>
+          </div>
+        ) : null}
         {!linkedInventory ? <FeedbackBanner className="mt-3" title="点货单尚未提交" tone="warning">员工提交关联点货单后，才可以逐项审核点货数量。</FeedbackBanner> : <div className="mt-3 space-y-2" style={{ WebkitTouchCallout: 'none' }}>{visibleLinkedInventoryItems.map((inventoryItem, visibleIndex) => {
           const product = asProductSnapshot(inventoryItem.product_snapshot);
           const selected = selectedInventoryIds.includes(inventoryItem.id);
@@ -317,9 +357,18 @@ export function AdminV2TaskReviewPage() {
                   <span className="flex shrink-0 items-center gap-1.5">
                     {rejected ? <span className="font-bold text-red-700">本轮驳回</span> : null}
                     {!rejected && showAlert && diag.primaryShortLabel ? (
-                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
+                      <button
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none transition hover:opacity-80 ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const primaryCode = diag.flags.find((f) => f.severity === 'critical')?.code ?? diag.flags[0]?.code ?? null;
+                          if (primaryCode) setActiveStatusFilter((curr) => (curr === primaryCode ? null : primaryCode));
+                        }}
+                        title="点击仅查看此状态的货品"
+                        type="button"
+                      >
                         {diag.primaryShortLabel}
-                      </span>
+                      </button>
                     ) : !rejected && stats?.dailyConsumption !== null && stats?.dailyConsumption !== undefined ? (
                       <span className={diag?.isLowStock ? 'font-semibold text-amber-700' : 'text-slate-500'}>
                         均{formatCompactQty(stats.dailyConsumption, 1)}{stats.estimatedDaysLeft !== null ? ` · 余${formatCompactQty(stats.estimatedDaysLeft, 1)}天` : ''}

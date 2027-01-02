@@ -4,6 +4,7 @@ import { SectionCard, SectionHeader } from '../../components/ui/Surface';
 import { StatusBadge } from '../../components/ui/Feedback';
 import { formatMoney, type PayrollEstimate } from './model';
 import { PayrollDeductionRow } from './PayrollDeductionDetails';
+import { PayrollOvertimeRow, PayrollWorkHoursBreakdown } from './PayrollWorkHoursDetails';
 
 const updated = (value: string | null) => value ? new Date(value).toLocaleString('zh-CN') : '尚无数据';
 
@@ -59,7 +60,7 @@ export function PayrollEstimateView({ estimate, mode = 'estimate', onResolveIssu
       {estimate.holidayAttendanceDates?.length || (estimate.holidaySubsidy ?? 0)>0 ? <AmountRow label="节假日补贴" note={showAwardRules ? `${estimate.holidaySubsidyMode === 'manual' ? '管理员手动调整 · ' : ''}2200 ÷ ${estimate.payrollStandardDays ?? estimate.fullAttendanceDays} × ${estimate.holidayAttendanceDates?.length ?? 0} 天（${estimate.holidayAttendanceDates?.join('、') ?? ''}）` : undefined} value={estimate.holidaySubsidy ?? 0} /> : null}
       <AmountRow label="累计提成" note={!showAwardRules ? undefined : estimate.departureMonthExcluded ? '离职月不核算提成' : estimate.commissionEnabled ? `本月累计提成基数 ${formatMoney(estimate.revenueTotal)} × ${((estimate.commissionRate ?? 0) * 100).toFixed(2)}% × ${estimate.commissionAttendanceDays ?? estimate.eligibleAttendanceDays} ÷ ${estimate.payrollStandardDays ?? estimate.fullAttendanceDays}${regularizationNote}` : '该员工未启用营业收入提成'} value={estimate.accruedCommission} />
       {(estimate.customItems ?? []).map((item) => <AmountRow key={item.id} label={item.name} value={item.amount} />)}
-      <AmountRow label="延时工作补贴" note={showAwardRules ? overtimeNote : undefined} value={estimate.accruedOvertime} />
+      <PayrollOvertimeRow estimate={estimate} label="延时工作补贴" note={showAwardRules ? overtimeNote : undefined} total={estimate.accruedOvertime} />
       <PayrollDeductionRow estimate={estimate} label="罚款合计" total={estimate.fineTotal} />
       {mode === 'estimate' ? <AmountRow label="预计个税扣除" note={showAwardRules ? `${estimate.individualIncomeTaxEstimateMode === 'override' ? '管理员已按本月手动调整' : estimate.individualIncomeTaxEstimateBasis === 'year_to_date' ? '按本年度已有工资单累计预扣法估算' : '暂无历史工资单，暂按本月已知收入估算'}；未计入专项附加扣除，最终以工资单人工确认` : undefined} value={estimate.estimatedIndividualIncomeTax ?? 0} /> : null}
     </div></SectionCard>
@@ -78,6 +79,7 @@ function PartTimePayrollEstimateView({ estimate, mode, showAwardRules }: { estim
       <p className="mt-3 text-xs leading-5 text-emerald-100">{mode === 'payslip' ? '这是管理员发放时保存的兼职薪资快照。' : '只统计本月已经审批通过的兼职工时，未审批申请不会计入。'}</p>
     </SectionCard>
     {estimate.holidayAttendanceDates?.length || (estimate.holidaySubsidy ?? 0)>0 ? <SectionCard><AmountRow label="节假日补贴" value={estimate.holidaySubsidy ?? 0} /></SectionCard> : null}<SectionCard><SectionHeader icon={Clock3} title="本月兼职汇总" /><div className="mt-3 grid grid-cols-2 gap-2 text-center"><Metric label="累计兼职工时" value={`${estimate.partTimeHours} 小时`} /><Metric label="兼职薪资" value={formatMoney(estimate.accruedPartTimeWage)} /></div></SectionCard>
+    <SectionCard><PayrollWorkHoursBreakdown estimate={estimate} kind="part_time" title="兼职工时明细" /></SectionCard>
     <SectionCard><SectionHeader icon={CircleDollarSign} title="薪资明细" description="兼职账号仅计算审批通过的兼职工时。" /><div className="mt-2"><AmountRow label="兼职薪资" note={showAwardRules ? `${estimate.partTimeHours} 小时${estimate.partTimeHourlyRate == null ? '' : ` · 参考时薪 ${formatMoney(estimate.partTimeHourlyRate)}/小时`}` : undefined} value={estimate.accruedPartTimeWage} />{(estimate.customItems ?? []).map((item) => <AmountRow key={item.id} label={item.name} value={item.amount} />)}{mode === 'estimate' ? <AmountRow label="预计个税扣除" note={showAwardRules ? '按当前已知兼职收入估算，最终以工资单人工确认' : undefined} value={estimate.estimatedIndividualIncomeTax ?? 0} /> : null}</div></SectionCard>
     <SectionCard><SectionHeader icon={Database} title="数据更新时间" /><p className="mt-3 text-xs text-slate-600"><Clock3 className="mr-1 inline h-3.5 w-3.5" />兼职工时：{updated(estimate.overtimeUpdatedAt)}</p></SectionCard>
   </>;

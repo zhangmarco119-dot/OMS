@@ -29,6 +29,7 @@ export const routeLoaders = {
   adminOperationLogs: () => import('../pages/AdminOperationLogsPage').then((m) => ({ default: m.AdminOperationLogsPage })),
   adminPayroll: () => import('../pages/AdminPayrollPage').then((m) => ({ default: m.AdminPayrollPage })),
   adminProductCorrection: () => import('../pages/AdminProductCorrectionTaskPage').then((m) => ({ default: m.AdminProductCorrectionTaskPage })),
+  adminProductDetail: () => import('../pages/AdminProductDetailPage').then((m) => ({ default: m.AdminProductDetailPage })),
   adminProducts: () => import('../pages/AdminPage').then((m) => ({ default: m.AdminProductsPage })),
   adminSops: () => import('../pages/AdminContentPage').then((m) => ({ default: m.AdminSopsPage })),
   adminTaskTemplates: () => import('../pages/AdminTaskTemplatesPage').then((m) => ({ default: m.AdminTaskTemplatesPage })),

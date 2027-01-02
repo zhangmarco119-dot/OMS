@@ -21,6 +21,7 @@ const AdminPayrollPage = lazyWithRetry(routeLoaders.adminPayroll);
 const AdminOperationLogsPage = lazyWithRetry(routeLoaders.adminOperationLogs);
 const AdminLegacyRedirect = lazyWithRetry(routeLoaders.adminLegacy);
 const AdminProductsPage = lazyWithRetry(routeLoaders.adminProducts);
+const AdminProductDetailPage = lazyWithRetry(routeLoaders.adminProductDetail);
 const AdminUsersPage = lazyWithRetry(routeLoaders.adminUsers);
 const AdminProductCorrectionTaskPage = lazyWithRetry(routeLoaders.adminProductCorrection);
 const AdminAnnouncementsPage = lazyWithRetry(routeLoaders.adminAnnouncements);
@@ -135,6 +136,7 @@ export const router = createBrowserRouter([
       { path: 'admin/product-registrations', element: <ProtectedRoute requireAdmin>{withLazy(<ProductRegistrationPage adminView />)}</ProtectedRoute> },
       { path: 'admin/ai-review', element: <ProtectedRoute requireAdmin>{withLazy(<AdminAiReviewPage />)}</ProtectedRoute> },
       { path: 'admin/products/correction-task', element: <ProtectedRoute requireAdmin>{withLazy(<AdminProductCorrectionTaskPage />)}</ProtectedRoute> },
+      { path: 'admin/products/:productId', element: <ProtectedRoute requireAdmin>{withLazy(<AdminProductDetailPage />)}</ProtectedRoute> },
       { path: 'admin/users', element: <ProtectedRoute requireAdmin>{withLazy(<AdminUsersPage />)}</ProtectedRoute> },
       {
         path: 'admin/arrivals',

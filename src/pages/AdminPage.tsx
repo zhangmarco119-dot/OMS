@@ -1,6 +1,6 @@
-import { Archive, ArrowUpDown, CheckCircle2, ClipboardEdit, Download, Eye, EyeOff, FileUp, PackagePlus, RefreshCw, RotateCcw, Save, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
+import { Archive, ArrowUpDown, BarChart3, CheckCircle2, ClipboardEdit, Download, Eye, EyeOff, FileUp, PackagePlus, RefreshCw, RotateCcw, Save, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
 import { ActionFeedbackDialog } from '../components/feedback/ActionFeedbackDialog';
@@ -670,7 +670,13 @@ export function AdminPage({ section }: { section: AdminSection }) {
             {visibleActiveProducts.length ? <div className="rounded-lg bg-white p-3 shadow-sm"><label className="text-sm font-bold"><input checked={selectedProductIds.length === visibleActiveProducts.length} className="mr-2" onChange={(event) => setSelectedProductIds(event.target.checked ? visibleActiveProducts.map((item) => item.id) : [])} type="checkbox" />全选当前结果</label><div className="mt-2 grid grid-cols-2 gap-2"><button className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-brand-600 px-2 text-sm font-bold text-white disabled:opacity-40" disabled={!selectedProductIds.length} onClick={() => publishCorrectionTask('catalog')} type="button"><ClipboardEdit className="h-4 w-4" />发布更正任务（{selectedProductIds.length}）</button><button className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-amber-600 px-2 text-sm font-bold text-white disabled:opacity-40" disabled={!selectedProductIds.length} onClick={() => void archiveSelectedProducts()} type="button"><Archive className="h-4 w-4" />批量归档（{selectedProductIds.length}）</button></div></div> : null}
             {visibleActiveProducts.map((product) => (
               <article className="rounded-lg bg-white p-2.5 shadow-sm" key={product.id}>
-                <label className="mb-2 flex items-center text-xs font-bold text-slate-500"><input aria-label={`选择 ${product.name}`} checked={selectedProductIds.includes(product.id)} className="mr-2 h-4 w-4" onChange={(event) => setSelectedProductIds((current) => event.target.checked ? [...current, product.id] : current.filter((id) => id !== product.id))} type="checkbox" />选择此货品</label>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <label className="flex items-center text-xs font-bold text-slate-500"><input aria-label={`选择 ${product.name}`} checked={selectedProductIds.includes(product.id)} className="mr-2 h-4 w-4" onChange={(event) => setSelectedProductIds((current) => event.target.checked ? [...current, product.id] : current.filter((id) => id !== product.id))} type="checkbox" />选择此货品</label>
+                  <Link className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100" to={`/app/admin/products/${product.id}?storeId=${encodeURIComponent(product.store_id)}`}>
+                    <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                    详情与趋势
+                  </Link>
+                </div>
                 <p className="mb-2 rounded-lg bg-brand-50 px-3 py-2 text-xs font-semibold text-brand-900">上次点货：{product.last_inventory_item_status === 'no_order_needed' ? '无需订货' : product.last_inventory_quantity == null ? '暂无点货记录' : `${product.last_inventory_quantity} ${product.count_unit}`}{product.last_inventory_submitted_at ? ` · ${new Date(product.last_inventory_submitted_at).toLocaleDateString('zh-CN')}` : ''}</p>
                 <ProductDraftForm
                   draft={productDrafts[product.id] ?? productToDraft(product)}
@@ -780,7 +786,13 @@ export function AdminPage({ section }: { section: AdminSection }) {
               </div>
               {visibleArchivedProducts.map((product) => (
                 <article className="rounded-lg bg-white p-3 shadow-sm" key={product.id}>
-                  <label className="mb-2 flex items-center text-xs font-bold text-slate-500"><input aria-label={`选择 ${product.name}`} checked={selectedArchivedProductIds.includes(product.id)} className="mr-2 h-4 w-4" onChange={(event) => setSelectedArchivedProductIds((current) => event.target.checked ? [...current, product.id] : current.filter((id) => id !== product.id))} type="checkbox" />选择此货品</label>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label className="flex items-center text-xs font-bold text-slate-500"><input aria-label={`选择 ${product.name}`} checked={selectedArchivedProductIds.includes(product.id)} className="mr-2 h-4 w-4" onChange={(event) => setSelectedArchivedProductIds((current) => event.target.checked ? [...current, product.id] : current.filter((id) => id !== product.id))} type="checkbox" />选择此货品</label>
+                    <Link className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100" to={`/app/admin/products/${product.id}?storeId=${encodeURIComponent(product.store_id)}`}>
+                      <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      详情与趋势
+                    </Link>
+                  </div>
                   <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] items-center gap-2 text-sm">
                     <strong className="truncate text-slate-900">{product.name}</strong>
                     <span className="truncate text-slate-600">{product.spec}</span>

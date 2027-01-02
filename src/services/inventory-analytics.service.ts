@@ -5,7 +5,13 @@ import type {
   ComputedItemPeriodStats,
   InventoryAiSettings,
   InventoryPeriodContext,
+  InventoryProductBenchmark,
 } from '../features/inventory-analytics/periodCalculator';
+import type {
+  ProductInventoryTrendDataset,
+  ProductTrendCountRow,
+  ProductTrendProductMeta,
+} from '../features/inventory-analytics/trendCalculator';
 import type { ItemDiagnosis } from '../features/inventory-analytics/anomalyEngine';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 
@@ -76,6 +82,37 @@ export const loadInventoryPeriodContext = async (
     store_id: typeof data.store_id === 'string' ? data.store_id : input.storeId,
     store_prev_submitted_at: typeof data.store_prev_submitted_at === 'string' ? data.store_prev_submitted_at : null,
     task_id: typeof data.task_id === 'string' ? data.task_id : (input.taskId ?? null),
+  };
+};
+
+export const loadProductInventoryTrend = async (
+  client: Client,
+  input: {
+    days?: number;
+    productId?: string | null;
+    productName?: string | null;
+    referenceAt?: string | null;
+    storeId?: string | null;
+  },
+): Promise<ProductInventoryTrendDataset | null> => {
+  if (!client || typeof client.rpc !== 'function') return null;
+  if (!input.productId && !input.productName) return null;
+  const data = asRecord(await callRpc(client, 'get_product_inventory_trend', {
+    p_days: input.days ?? 180,
+    p_product_id: input.productId ?? null,
+    p_product_name: input.productName ?? null,
+    p_reference_at: input.referenceAt ?? null,
+    p_store_id: input.storeId ?? null,
+  }));
+  return {
+    arrivals: Array.isArray(data.arrivals) ? data.arrivals as ProductInventoryTrendDataset['arrivals'] : [],
+    benchmark: data.benchmark && typeof data.benchmark === 'object' ? data.benchmark as InventoryProductBenchmark : null,
+    counts: Array.isArray(data.counts) ? data.counts as ProductTrendCountRow[] : [],
+    daily_revenues: Array.isArray(data.daily_revenues) ? data.daily_revenues as ProductInventoryTrendDataset['daily_revenues'] : [],
+    product: data.product && typeof data.product === 'object' ? data.product as ProductTrendProductMeta : null,
+    reference_at: typeof data.reference_at === 'string' ? data.reference_at : new Date().toISOString(),
+    revenue_inputs: Array.isArray(data.revenue_inputs) ? data.revenue_inputs as ProductInventoryTrendDataset['revenue_inputs'] : [],
+    store_id: typeof data.store_id === 'string' ? data.store_id : (input.storeId ?? ''),
   };
 };
 

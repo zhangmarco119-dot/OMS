@@ -1,5 +1,5 @@
-import { AlertTriangle, Bot, CheckCircle2, Info, PackageCheck, Send, Sparkles, TrendingUp, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { AlertTriangle, Bot, CheckCircle2, ChevronRight, Info, PackageCheck, Send, Sparkles, TrendingUp, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { supabase } from '../../lib/supabase';
@@ -10,6 +10,7 @@ import {
   type InventoryAiChatMessage,
 } from '../../services/inventory-analytics.service';
 import type { InventoryAiSettings } from './periodCalculator';
+import { ProductInventoryTrendChart } from './ProductInventoryTrendChart';
 import type { InventoryItemInsight } from './useInventoryPeriodInsights';
 import { formatCompactQty } from './unitConversion';
 
@@ -69,6 +70,16 @@ export function InventoryItemDetailModal({
     setAiLoading(false);
     setAiModel('');
   }, [itemId, open]);
+
+  const livePoint = useMemo(() => {
+    if (!insight || insight.stats.currentQuantity === null) return null;
+    return {
+      quantity: insight.stats.currentQuantity,
+      submittedAt: new Date().toISOString(),
+      submitterName: '本次盘点',
+      taskId: taskId || '__live__',
+    };
+  }, [insight, taskId]);
 
   if (!open || !insight) return null;
 
@@ -150,9 +161,21 @@ export function InventoryItemDetailModal({
       <div className="ui-dialog-panel flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3.5">
           <div className="min-w-0">
-            <h2 className="truncate text-base font-bold text-slate-900" id="inventory-item-detail-title">
-              {stats.productName}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-base font-bold text-slate-900" id="inventory-item-detail-title">
+                {stats.productName}
+              </h2>
+              {isAdmin && stats.productId ? (
+                <Link
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-700 hover:bg-brand-100"
+                  onClick={onClose}
+                  to={`/app/admin/products/${stats.productId}?storeId=${encodeURIComponent(storeId)}`}
+                >
+                  货品详情
+                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              ) : null}
+            </div>
             <p className="mt-0.5 text-xs text-slate-500">
               规格：{stats.spec || '无规格'} · 盘点单位：{unit || '未设'}
               {stats.periodDays !== null ? ` · 盘点周期约 ${formatCompactQty(stats.periodDays, 1)} 天` : ''}
@@ -319,19 +342,16 @@ export function InventoryItemDetailModal({
             )}
           </div>
 
-          {/* Recent 5 counts quick trend */}
-          {stats.recentCounts.length > 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-xs font-bold text-slate-800">近期历次盘点结存</p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {stats.recentCounts.slice(0, 5).map((count) => (
-                  <span className="rounded-lg bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700 ring-1 ring-slate-200/80 tabular-nums" key={count.task_id}>
-                    {count.submitted_at.slice(5, 10)}：<b>{formatCompactQty(count.quantity)}</b> {count.count_unit}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
+          {/* Shared Stock & Consumption Trend Chart (identical to Product Detail Page) */}
+          <ProductInventoryTrendChart
+            countUnit={stats.countUnit}
+            defaultRange="3m"
+            livePoint={livePoint}
+            productId={stats.productId}
+            productName={stats.productName}
+            spec={stats.spec}
+            storeId={storeId}
+          />
 
           {/* Admin-only interactive single-item AI analysis & follow-up dialog */}
           {isAdmin ? (

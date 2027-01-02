@@ -54,6 +54,7 @@ const notification = (id: string, title: string, isRead = false): UserNotificati
 describe('DashboardPage administrator operation overview', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    invalidateQueryCache('');
     vi.mocked(useAuth).mockReturnValue({
       availableStores: [
         { id: 'store-1', name: '五道口店' },
@@ -152,15 +153,61 @@ describe('DashboardPage administrator operation overview', () => {
 
     expect(await screen.findByText('人力占比 21.5%')).toBeInTheDocument();
     expect(screen.getByText('待审批 5 项')).toBeInTheDocument();
+    expect(screen.getByText('未阅到货 1 单')).toBeInTheDocument();
     expect(screen.getByText('逾期任务 1 项')).toBeInTheDocument();
-    expect(screen.getByText('任务审核')).toBeInTheDocument();
-    expect(screen.getByText('在营')).toBeInTheDocument();
-    expect(screen.getByText('已关店')).toBeInTheDocument();
+    expect(screen.queryByText('待办分类直达')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '刷新运营概览' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument();
+
+    const operatingBadge = screen.getByText('在营');
+    const closedBadge = screen.getByText('已关店');
+    expect(operatingBadge.className).toContain('whitespace-nowrap');
+    expect(closedBadge.className).toContain('whitespace-nowrap');
     expect(screen.getByText('1. 冷柜温度核对')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: '本月' }));
     await waitFor(() => expect(loadV2Analytics).toHaveBeenCalledTimes(2));
     expect(screen.getByText('本月任务状态分布')).toBeInTheDocument();
+  });
+
+  it('switches payroll month backward and forward inside the real-time payroll card', async () => {
+    render(
+      <MemoryRouter initialEntries={['/app']} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+        <DashboardPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('数据完整 1/2')).toBeInTheDocument();
+    const prevBtn = screen.getByRole('button', { name: '查看上个月薪资' });
+    const nextBtn = screen.getByRole('button', { name: '查看下个月薪资' });
+    expect(nextBtn).toBeDisabled();
+
+    vi.mocked(loadAdminPayrollEstimates).mockResolvedValueOnce({
+      completeCount: 2,
+      completeEstimatedTotal: 9200,
+      employeeCount: 2,
+      incompleteCount: 0,
+      items: [],
+      knownEstimatedTotal: 9200,
+    });
+    vi.mocked(loadPayrollStatistics).mockResolvedValueOnce({
+      averageHourlyCost: 28.4,
+      employees: [],
+      from: '2026-12-01',
+      overallPayrollRatio: 0.23,
+      stores: [],
+      to: '2026-12-31',
+      totalAttendanceHours: 320,
+      totalHours: 324,
+      totalOvertimeHours: 4,
+      totalRevenue: 40000,
+      totalSalaryCost: 9200,
+    });
+
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(screen.getByText('¥9,200.00')).toBeInTheDocument());
+    expect(screen.getByText(/均时薪 ¥28.40\/h/)).toBeInTheDocument();
+    expect(nextBtn).not.toBeDisabled();
   });
 
   it('keeps core KPIs visible when secondary trend analytics fail', async () => {

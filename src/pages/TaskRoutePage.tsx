@@ -152,12 +152,12 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     mode === 'inventory',
   );
   const displayedProcessedItems = useMemo(
-    () => (mode === 'inventory' ? applyInventoryViewOrder(task.processedItems, inventoryViewOrder.orderedKeys) : task.processedItems),
-    [inventoryViewOrder.orderedKeys, mode, task.processedItems],
+    () => (mode === 'inventory' ? applyInventoryViewOrder(task.processedItems, inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys) : task.processedItems),
+    [inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys, mode, task.processedItems],
   );
   const displayedPendingItems = useMemo(
-    () => (mode === 'inventory' ? applyInventoryViewOrder(task.pendingItems, inventoryViewOrder.orderedKeys) : task.pendingItems),
-    [inventoryViewOrder.orderedKeys, mode, task.pendingItems],
+    () => (mode === 'inventory' ? applyInventoryViewOrder(task.pendingItems, inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys) : task.pendingItems),
+    [inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys, mode, task.pendingItems],
   );
   const currentInsight = task.currentItem ? (inventoryInsights.insightsByItemId[task.currentItem.id] ?? null) : null;
   const isManager = canManageV1ProductsFromTask(auth.profile?.role);

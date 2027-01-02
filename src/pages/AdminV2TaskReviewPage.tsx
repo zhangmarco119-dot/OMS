@@ -13,7 +13,7 @@ import {
   matchesInventoryStatusFilter,
   type InventoryStatusFilterKey,
 } from '../features/inventory-analytics/inventoryStatusFilter';
-import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
+import { applyInventoryViewOrder } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
@@ -91,19 +91,19 @@ export function AdminV2TaskReviewPage() {
   }, [auth.profile?.role, inventoryInsights.insightsByItemId, inventoryInsights.settings.anomaly_alerts_enabled, linkedInventory]);
 
   const visibleLinkedInventoryItems = useMemo(() => {
-    const ordered = applyInventoryViewOrder(linkedInventory?.items ?? [], inventoryViewOrder.orderedKeys);
+    const ordered = applyInventoryViewOrder(
+      linkedInventory?.items ?? [],
+      inventoryViewOrder.orderedKeys,
+      inventoryViewOrder.pinnedKeys,
+    );
     if (!activeStatusFilter) return ordered;
     return ordered.filter((inventoryItem) => (
       matchesInventoryStatusFilter(inventoryInsights.insightsByItemId[inventoryItem.id], activeStatusFilter)
     ));
-  }, [activeStatusFilter, inventoryInsights.insightsByItemId, inventoryViewOrder.orderedKeys, linkedInventory?.items]);
+  }, [activeStatusFilter, inventoryInsights.insightsByItemId, inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys, linkedInventory?.items]);
 
   const linkedInventoryIds = useMemo(
     () => visibleLinkedInventoryItems.map((item) => item.id),
-    [visibleLinkedInventoryItems],
-  );
-  const linkedInventoryOrderKeys = useMemo(
-    () => visibleLinkedInventoryItems.map(inventoryItemOrderKey),
     [visibleLinkedInventoryItems],
   );
 
@@ -111,7 +111,7 @@ export function AdminV2TaskReviewPage() {
     enabled: Boolean(linkedInventory && !inventorySelectionMode && visibleLinkedInventoryItems.length > 1),
     itemIds: linkedInventoryIds,
     onReorder: (fromIndex, toIndex) => {
-      inventoryViewOrder.reorderVisibleKeys(linkedInventoryOrderKeys, fromIndex, toIndex);
+      inventoryViewOrder.reorderVisibleItems(visibleLinkedInventoryItems, fromIndex, toIndex);
     },
   });
 

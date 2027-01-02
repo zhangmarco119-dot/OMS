@@ -9,6 +9,7 @@ export type OperationLogFilters = {
   endDate?: string;
   excludeActorId?: string;
   keyOnly?: boolean;
+  limit?: number;
   module?: string;
   operation?: string;
   search?: string;
@@ -108,6 +109,9 @@ export async function loadOperationLogs(
 ): Promise<OperationLogPageResult> {
   const offset = typeof offsetOrOptions === 'number' ? offsetOrOptions : (offsetOrOptions.offset ?? 0);
   const cursor = typeof offsetOrOptions === 'number' ? null : (offsetOrOptions.cursor ?? null);
+  const effectiveLimit = typeof filters.limit === 'number' && Number.isFinite(filters.limit)
+    ? Math.min(Math.max(Math.trunc(filters.limit), 1), 100)
+    : pageSize;
 
   let query = client
     .from('system_operation_logs')
@@ -118,9 +122,9 @@ export async function loadOperationLogs(
   if (cursor) {
     query = query
       .or(`occurred_at.lt.${cursor.occurredAt},and(occurred_at.eq.${cursor.occurredAt},id.lt.${cursor.id})`)
-      .limit(pageSize);
+      .limit(effectiveLimit);
   } else {
-    query = query.range(offset, offset + pageSize - 1);
+    query = query.range(offset, offset + effectiveLimit - 1);
   }
 
   if (filters.storeId) query = query.eq('store_id', filters.storeId);
@@ -144,7 +148,7 @@ export async function loadOperationLogs(
   const lastRow = rows[rows.length - 1] ?? null;
   const total = count ?? rows.length;
   return {
-    hasMore: cursor ? rows.length >= pageSize : offset + rows.length < total,
+    hasMore: cursor ? rows.length >= effectiveLimit : offset + rows.length < total,
     items: rows,
     nextCursor: lastRow ? { id: lastRow.id, occurredAt: lastRow.occurred_at } : null,
     rawCount: rows.length,

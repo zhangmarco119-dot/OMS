@@ -1,23 +1,37 @@
-import { Archive, ArrowLeft, ArrowRight, Ban, CheckCircle2, ChevronDown, ChevronUp, Clock3, FileDown, ListChecks, PackagePlus, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, AlertTriangle, Archive, ArrowLeft, ArrowRight, Ban, CheckCircle2, CheckSquare, ChevronDown, ChevronUp, Clock3, Copy, FileDown, ListChecks, PackagePlus, Pencil, RotateCcw, Search, Square, Trash2, Truck, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PageShell } from '../components/layout/PageShell';
 import { canManageV1ProductsFromTask } from '../features/access/roleCapabilities';
 import { useAuth } from '../features/auth/AuthContext';
+import {
+  STAFF_ANOMALY_REASON_OPTIONS,
+  type InventoryAnomalyReasonCode,
+} from '../features/inventory-analytics/anomalyResolution';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
 import { applyInventoryViewOrder } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights, type InventoryItemInsight } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
+import { OrderCopyPreviewModal } from '../features/procurement/OrderCopyPreviewModal';
+import { buildStaffOrderCopyText } from '../features/procurement/procurementCopyText';
+import {
+  InventoryVerificationSummary,
+  type ItemAnomalyResolutionDraft,
+} from '../features/tasks/InventoryVerificationSummary';
 import { supabase } from '../lib/supabase';
 import { asProductSnapshot, normalizeQuantityInput, type TaskItemRow } from '../features/tasks/taskCalculations';
 import { useTaskSession } from '../features/tasks/useTaskSession';
 import { useBusinessBack } from '../lib/useBusinessBack';
 import type { InventoryTemplate } from '../features/tasks/taskService';
 import { formatCompactArrivalText } from '../services/inventory-analytics.service';
+import {
+  requestOrderProductCreation,
+  submitInventoryTaskWithResolutions,
+} from '../services/procurement.service';
 import type { TaskType } from '../types/domain';
-import { PRODUCT_CATEGORIES, productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
+import { DEFAULT_PRODUCT_CATEGORY, PRODUCT_CATEGORIES, productCategoryLabel, type ProductCategoryCode } from '../features/products/productCategories';
 
 interface TaskRoutePageProps {
   mode: TaskType;
@@ -125,11 +139,27 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
   const [inventoryTemplates, setInventoryTemplates] = useState<InventoryTemplate[]>([]);
   const [inventoryImportStatus, setInventoryImportStatus] = useState<'idle' | 'loading' | 'importing' | 'error'>('idle');
   const [inventoryImportMessage, setInventoryImportMessage] = useState<string | null>(null);
-  const [extraForm, setExtraForm] = useState({ name: '', spec: '', countUnit: '', quantity: '', note: '' });
+  const [extraForm, setExtraForm] = useState<{
+    categoryCode: ProductCategoryCode;
+    countUnit: string;
+    name: string;
+    note: string;
+    quantity: string;
+    spec: string;
+  }>({ categoryCode: DEFAULT_PRODUCT_CATEGORY, name: '', spec: '', countUnit: '', quantity: '', note: '' });
   const [productPermissions, setProductPermissions] = useState({ discontinued: false, incorrect: false, new: false });
   const [scopeBusy, setScopeBusy] = useState(false);
   const [showInventoryScope, setShowInventoryScope] = useState(false);
   const [showItemInsightModal, setShowItemInsightModal] = useState(false);
+  const [showInlineReasonPicker, setShowInlineReasonPicker] = useState(false);
+  const [itemResolutions, setItemResolutions] = useState<Record<string, ItemAnomalyResolutionDraft>>({});
+  const [selectedArchiveIds, setSelectedArchiveIds] = useState<string[]>([]);
+  const [dismissedZeroItemIds, setDismissedZeroItemIds] = useState<string[]>([]);
+  const [orderViewMode, setOrderViewMode] = useState<'checklist' | 'card'>('checklist');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderCategoryFilter, setOrderCategoryFilter] = useState<string>('');
+  const [showOrderCopyPreview, setShowOrderCopyPreview] = useState(false);
+  const lastVibratedKeyRef = useRef<string>('');
   const liveQuantityOverrides = useMemo<Record<string, number | null> | undefined>(() => {
     if (mode !== 'inventory' || !task.currentItem) return undefined;
     try {
@@ -160,6 +190,33 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     [inventoryViewOrder.orderedKeys, inventoryViewOrder.pinnedKeys, mode, task.pendingItems],
   );
   const currentInsight = task.currentItem ? (inventoryInsights.insightsByItemId[task.currentItem.id] ?? null) : null;
+  const requestedOrderItems = useMemo(
+    () => (mode === 'order' ? task.items.filter((item) => item.status === 'completed') : []),
+    [mode, task.items],
+  );
+  const filteredOrderItems = useMemo(() => {
+    if (mode !== 'order') return [];
+    const q = orderSearch.trim().toLowerCase();
+    return task.items.filter((item) => {
+      const snap = asProductSnapshot(item.product_snapshot);
+      if (orderCategoryFilter && snap.category_code !== orderCategoryFilter) return false;
+      if (!q) return true;
+      return snap.name.toLowerCase().includes(q)
+        || snap.spec.toLowerCase().includes(q)
+        || (snap.product_code ?? '').toLowerCase().includes(q);
+    });
+  }, [mode, orderCategoryFilter, orderSearch, task.items]);
+  const staffOrderCopyText = useMemo(
+    () => (mode === 'order'
+      ? buildStaffOrderCopyText({
+          items: task.items,
+          storeName: auth.store?.name ?? '当前门店',
+          submittedAt: task.sessionData?.task.submitted_at ?? null,
+          submitterName: auth.profile?.display_name ?? '门店员工',
+        })
+      : ''),
+    [auth.profile?.display_name, auth.store?.name, mode, task.items, task.sessionData?.task.submitted_at],
+  );
   const isManager = canManageV1ProductsFromTask(auth.profile?.role);
   const canCorrectProduct = productPermissions.incorrect;
   const canRequestProductDeletion = productPermissions.discontinued;
@@ -194,7 +251,27 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     setShowCorrectionForm(false);
     setShowDeletionConfirm(false);
     setShowArchiveConfirm(false);
+    setShowInlineReasonPicker(false);
   }, [task.currentItem?.id]);
+
+  // Subtle single tactile vibration nudge when a critical inventory anomaly is detected during live entry (never pops a modal)
+  useEffect(() => {
+    if (mode !== 'inventory' || !task.currentItem || !currentInsight) return;
+    if (task.quantityInput.trim() === '' || currentInsight.diagnosis.severity !== 'critical') return;
+    const key = `${task.currentItem.id}:${task.quantityInput.trim()}`;
+    if (lastVibratedKeyRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      lastVibratedKeyRef.current = key;
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(35);
+        }
+      } catch {
+        // Vibration API is optional across browsers/devices
+      }
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [currentInsight, mode, task.currentItem, task.quantityInput]);
 
   useEffect(() => {
     const client = supabase;
@@ -212,10 +289,11 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
   };
 
   const finishTask = () => {
-    if (mode === 'order' && task.stats.pending > 0) {
-      task.goNextPending();
+    if (mode === 'order' && requestedOrderItems.length === 0) {
+      setSubmitMessage('请至少勾选或填写 1 项需要订购的货品。');
       return;
     }
+    setSubmitMessage(null);
     setShowSummary(true);
   };
 
@@ -320,9 +398,15 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
   };
 
   const submitExtraItem = async () => {
-    const quantity = Number(extraForm.quantity);
-    if (!extraForm.name || !extraForm.spec || !extraForm.countUnit || !Number.isFinite(quantity) || quantity < 0) {
-      setExtraFormMessage('请填写货品名称、规格、单位和有效数量。');
+    const qtyRaw = extraForm.quantity.trim();
+    const quantity = qtyRaw === '' ? null : Number(qtyRaw);
+    const qtyInvalid = mode === 'inventory'
+      ? (quantity === null || !Number.isFinite(quantity) || quantity < 0)
+      : (quantity !== null && (!Number.isFinite(quantity) || quantity < 0));
+    if (!extraForm.name.trim() || !extraForm.spec.trim() || !extraForm.countUnit.trim() || qtyInvalid) {
+      setExtraFormMessage(mode === 'order'
+        ? '目录外货品需主动建档：请填写货品名称、规格、最小单位和分类（数量选填）。'
+        : '请填写货品名称、规格、单位和有效数量。');
       return;
     }
 
@@ -330,6 +414,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     setExtraFormMessage(null);
     try {
       const input = {
+        categoryCode: extraForm.categoryCode,
         name: extraForm.name.trim(),
         spec: extraForm.spec.trim(),
         countUnit: extraForm.countUnit.trim(),
@@ -341,7 +426,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
       } else {
         await task.addExtraItem(input);
       }
-      setExtraForm({ name: '', spec: '', countUnit: '', quantity: '', note: '' });
+      setExtraForm({ categoryCode: DEFAULT_PRODUCT_CATEGORY, name: '', spec: '', countUnit: '', quantity: '', note: '' });
       setShowExtraForm(false);
       setShowSummary(false);
     } catch (error) {
@@ -351,13 +436,16 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
     }
   };
 
-  const submitTaskOnly = async () => {
-    if (mode === 'order' && task.stats.pending > 0) {
-      task.goNextPending();
+  const submitTaskOnly = async (inventorySubmission?: {
+    archiveItemIds: string[];
+    resolutions: Record<string, ItemAnomalyResolutionDraft>;
+  }) => {
+    if (mode === 'order' && requestedOrderItems.length === 0) {
+      setSubmitMessage('请至少勾选或填写 1 项需要订购的货品。');
       return;
     }
 
-    if (!task.sessionData?.task) {
+    if (!task.sessionData?.task || !supabase) {
       setSubmitMessage('缺少当前任务，无法提交。');
       return;
     }
@@ -367,14 +455,82 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
     try {
       await task.saveCurrentQuantityNow();
-      await (task.sessionData.task.status === 'submitted'
-        ? task.sessionData.task
-        : await task.submitCurrentTask({
-          notify_admin: true,
-          submit_source: 'task_page',
-          submit_version: 'role-split-phase',
-        }));
-      setSubmitMessage('已提交。管理员账号会在消息中心看到本次记录。');
+
+      if (mode === 'inventory') {
+        if (task.sessionData.task.status !== 'submitted') {
+          const resolutionsMap = inventorySubmission?.resolutions ?? itemResolutions;
+          const archiveIds = inventorySubmission?.archiveItemIds ?? selectedArchiveIds;
+          const resolutionPayload = task.items
+            .map((item) => {
+              const insight = inventoryInsights.insightsByItemId[item.id];
+              const res = resolutionsMap[item.id];
+              if (!res && (!insight || insight.diagnosis.severity === 'normal')) return null;
+              return {
+                anomalyCodes: insight?.diagnosis.flags.map((f) => f.code) ?? [],
+                itemId: item.id,
+                reasonCode: res?.reasonCode ?? '',
+                reasonNote: res?.reasonNote ?? '',
+                severity: insight?.diagnosis.severity ?? 'normal',
+              };
+            })
+            .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry && (entry.reasonCode || entry.severity !== 'normal')));
+
+          const submitted = await submitInventoryTaskWithResolutions(supabase, {
+            archiveItemIds: archiveIds,
+            exportMeta: {
+              notify_admin: true,
+              submit_source: 'task_page',
+              submit_version: 'closed-loop-v3.0.102',
+            },
+            resolutions: resolutionPayload,
+            taskId: task.sessionData.task.id,
+          });
+          task.markTaskSubmittedLocal(typeof submitted.submitted_at === 'string' ? submitted.submitted_at : undefined);
+          const archivedCount = Number(submitted.archived_count ?? 0);
+          setSubmitMessage(
+            archivedCount > 0
+              ? `盘点已提交，并同步提交了 ${archivedCount} 项 0 库存货品的归档申请。`
+              : '已提交。管理员账号会在消息中心看到本次记录。',
+          );
+        } else {
+          setSubmitMessage('本次盘点已提交。');
+        }
+      } else {
+        // Order submission: actively submit product creation requests for any out-of-catalog items (same as arrival reporting!)
+        const unmatchedOrderItems = task.items.filter((item) => item.status === 'completed' && !item.product_id);
+        if (task.sessionData.task.status !== 'submitted') {
+          await task.submitCurrentTask({
+            notify_admin: true,
+            submit_source: 'task_page',
+            submit_version: 'closed-loop-v3.0.102',
+          });
+          if (unmatchedOrderItems.length > 0) {
+            await requestOrderProductCreation(
+              supabase,
+              task.sessionData.task.id,
+              unmatchedOrderItems.map((item) => {
+                const snap = asProductSnapshot(item.product_snapshot);
+                const validCategory = PRODUCT_CATEGORIES.some((c) => c.code === snap.category_code)
+                  ? (snap.category_code as ProductCategoryCode)
+                  : DEFAULT_PRODUCT_CATEGORY;
+                return {
+                  categoryCode: validCategory,
+                  countUnit: snap.count_unit || '件',
+                  name: snap.name,
+                  spec: snap.spec || '标准规格',
+                  taskItemId: item.id,
+                };
+              }),
+            );
+          }
+          window.dispatchEvent(new Event('storehub:todos-changed'));
+        }
+        setSubmitMessage(
+          unmatchedOrderItems.length > 0
+            ? `订货申请已提交，同时已为 ${unmatchedOrderItems.length} 项目录外货品发起新增入库审核。可点击下方按钮一键复制发微信群。`
+            : '订货申请已提交，等待管理员勾选确认已订。可点击下方按钮一键复制发微信群。',
+        );
+      }
     } catch (error) {
       setSubmitMessage(error instanceof Error ? error.message : '提交失败，请重试。');
     } finally {
@@ -393,14 +549,32 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
               <h1 className={`${compact ? 'text-lg' : 'mt-1 text-xl'} font-bold text-slate-900`}>{text.title}</h1>
             </div>
             <div className="rounded-full bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-700">
-              {task.stats.processed}/{task.stats.total}
+              {mode === 'order' ? `已选 ${requestedOrderItems.length}` : `${task.stats.processed}/${task.stats.total}`}
             </div>
           </div>
           <div className={`${compact ? 'mt-2 h-1.5' : 'mt-3 h-2'} rounded-full bg-slate-100`}>
             <div className="h-2 rounded-full bg-brand-600 transition-all" style={progressStyle} />
           </div>
-          <div className={`${compact ? 'mt-2' : 'mt-3'} flex items-center justify-between text-xs text-slate-500`}>
-            <span>{text.modeLabel}进度 {task.stats.percent}%</span>
+          <div className={`${compact ? 'mt-2' : 'mt-3'} flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500`}>
+            <span>{mode === 'order' ? `共 ${task.stats.total} 项货品 · 数量选填，勾选即订` : `${text.modeLabel}进度 ${task.stats.percent}%`}</span>
+            {mode === 'order' ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold ${orderViewMode === 'checklist' ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                  onClick={() => setOrderViewMode('checklist')}
+                  type="button"
+                >
+                  清单勾选
+                </button>
+                <button
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold ${orderViewMode === 'card' ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                  onClick={() => setOrderViewMode('card')}
+                  type="button"
+                >
+                  逐项填写
+                </button>
+              </div>
+            ) : null}
             {mode === 'inventory' && !inventoryRecountOnly ? (
               <button className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700" onClick={() => void openInventoryImport()} type="button">
                 <FileDown className="h-4 w-4" aria-hidden="true" />
@@ -430,37 +604,216 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
           </div>
         ) : null}
 
-        {task.status === 'ready' && showSummary ? (
-          <div className="rounded-2xl bg-white p-6 text-center shadow-sm">
-            <CheckCircle2 className="mx-auto h-14 w-14 text-brand-600" aria-hidden="true" />
-            <p className="mt-4 text-sm font-semibold text-brand-700">{text.summaryTitle}</p>
-            <h2 className="mt-2 text-2xl font-bold text-slate-900">
-              {mode === 'inventory' && task.stats.pending > 0
-                ? `还有 ${task.stats.pending} 项未盘点，可以直接提交或返回继续盘点。`
-                : text.summaryBody}
-            </h2>
-            <div className="mt-6 grid grid-cols-3 gap-3 text-sm">
-              <SummaryStat label="总数" value={task.stats.total} />
-              <SummaryStat label={mode === 'inventory' ? '已盘点' : '已处理'} value={task.stats.processed} />
-              <SummaryStat label={mode === 'inventory' ? '未盘点' : '未处理'} value={task.stats.pending} />
+        {task.status === 'ready' && showSummary && mode === 'inventory' ? (
+          <InventoryVerificationSummary
+            canRequestArchive={canRequestProductDeletion || isManager}
+            insightsByItemId={inventoryInsights.insightsByItemId}
+            inventoryRecountOnly={inventoryRecountOnly}
+            isSubmitting={isSubmitting}
+            items={task.items}
+            linkedV2TaskId={linkedV2TaskId}
+            onAddExtra={() => setShowExtraForm(true)}
+            onBackToEdit={() => setShowSummary(false)}
+            onJumpToItem={(itemId) => {
+              const idx = task.items.findIndex((item) => item.id === itemId);
+              if (idx >= 0) task.goToIndex(idx);
+              setShowSummary(false);
+            }}
+            onReturnToLinkedTask={linkedV2TaskId ? () => navigate(`/app/tasks/${linkedV2TaskId}`) : undefined}
+            onSubmit={(payload) => void submitTaskOnly(payload)}
+            onUpdateItemQuantity={async (item, qty) => {
+              await task.updateItemQuantityDirect(item, qty);
+            }}
+            pendingCount={task.stats.pending}
+            processedCount={task.stats.processed}
+            resolutions={itemResolutions}
+            selectedArchiveIds={selectedArchiveIds}
+            setResolutions={setItemResolutions}
+            setSelectedArchiveIds={setSelectedArchiveIds}
+            submitMessage={submitMessage}
+            submitted={task.sessionData?.task.status === 'submitted'}
+            totalCount={task.stats.total}
+          />
+        ) : null}
+
+        {task.status === 'ready' && showSummary && mode === 'order' ? (
+          <div className="rounded-2xl bg-white p-5 shadow-sm">
+            <div className="text-center">
+              <CheckCircle2 className="mx-auto h-12 w-12 text-brand-600" aria-hidden="true" />
+              <p className="mt-2 text-xs font-semibold text-brand-700">{text.summaryTitle}</p>
+              <h2 className="mt-1 text-xl font-bold text-slate-900">
+                已选择 {requestedOrderItems.length} 项订货货品
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                提交后管理员会收到待确认采购提醒，你可以直接一键复制订货申请发微信群公示。
+              </p>
             </div>
-            <div className={`mt-6 grid gap-3 ${inventoryRecountOnly ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
-              <button className="min-h-12 rounded-xl border border-slate-200 px-4 font-semibold" onClick={() => setShowSummary(false)} type="button">
+
+            <div className="mt-4 max-h-64 space-y-1.5 overflow-y-auto rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              {requestedOrderItems.map((item, idx) => {
+                const snap = asProductSnapshot(item.product_snapshot);
+                return (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs" key={item.id}>
+                    <div className="min-w-0">
+                      <b className="text-slate-900">{idx + 1}. {snap.name}</b>
+                      {!item.product_id ? <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">目录外·将申请新增</span> : null}
+                      <p className="truncate text-[11px] text-slate-500">{snap.spec || '无规格'}</p>
+                    </div>
+                    <span className="shrink-0 font-bold text-brand-700 tabular-nums">
+                      {item.quantity !== null ? `${item.quantity} ${snap.count_unit}` : '已勾选 ✓'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+              <button
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 text-sm font-bold text-brand-800"
+                onClick={() => setShowOrderCopyPreview(true)}
+                type="button"
+              >
+                <Copy className="h-4 w-4" aria-hidden="true" />
+                预览并复制订货申请
+              </button>
+              <button
+                className="min-h-11 rounded-xl bg-brand-600 px-4 text-sm font-bold text-white disabled:bg-slate-300"
+                disabled={isSubmitting || requestedOrderItems.length === 0}
+                onClick={() => void submitTaskOnly()}
+                type="button"
+              >
+                {isSubmitting
+                  ? '正在提交…'
+                  : task.sessionData?.task.status === 'submitted'
+                    ? '订货申请已提交'
+                    : '提交本次订货申请'}
+              </button>
+              <button className="min-h-11 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700" onClick={() => setShowSummary(false)} type="button">
                 返回修改
               </button>
-              {!inventoryRecountOnly ? <button className="min-h-12 rounded-xl border border-slate-200 px-4 font-semibold" onClick={() => setShowExtraForm(true)} type="button">
-                继续新增货品
-              </button> : null}
-              <button className="min-h-12 rounded-xl bg-brand-600 px-4 font-semibold text-white disabled:bg-slate-300" disabled={isSubmitting} onClick={() => void submitTaskOnly()} type="button">
-                {isSubmitting ? '正在提交' : `提交本次${text.modeLabel}`}
+              <button className="min-h-11 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700" onClick={() => setShowExtraForm(true)} type="button">
+                新增目录外货品
               </button>
             </div>
-            {linkedV2TaskId ? <button className="mt-3 min-h-12 w-full rounded-xl bg-brand-600 px-4 font-bold text-white" onClick={() => navigate(`/app/tasks/${linkedV2TaskId}`)} type="button">返回任务并提交检查</button> : null}
-            {submitMessage ? <p className="mt-4 rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-700">{submitMessage}</p> : null}
+            {submitMessage ? <p className="mt-3 rounded-xl bg-emerald-50 p-3 text-center text-sm leading-6 text-emerald-900">{submitMessage}</p> : null}
           </div>
         ) : null}
 
-        {task.status === 'ready' && !showSummary ? (
+        {task.status === 'ready' && !showSummary && mode === 'order' && orderViewMode === 'checklist' ? (
+          <section className="space-y-2.5 rounded-2xl bg-white p-3.5 shadow-sm">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input
+                className="ui-input min-h-10 pl-9 text-sm"
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="搜索需要订购的货品名称或规格…"
+                value={orderSearch}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                className={`rounded-full px-2.5 py-1 text-xs font-bold ${orderCategoryFilter === '' ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                onClick={() => setOrderCategoryFilter('')}
+                type="button"
+              >
+                全部分类
+              </button>
+              {PRODUCT_CATEGORIES.map((cat) => (
+                <button
+                  className={`rounded-full px-2.5 py-1 text-xs font-bold ${orderCategoryFilter === cat.code ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                  key={cat.code}
+                  onClick={() => setOrderCategoryFilter((curr) => (curr === cat.code ? '' : cat.code))}
+                  type="button"
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="max-h-[56vh] space-y-1.5 overflow-y-auto pr-0.5">
+              {filteredOrderItems.map((item) => {
+                const snap = asProductSnapshot(item.product_snapshot);
+                const selected = item.status === 'completed';
+                return (
+                  <div
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 transition ${selected ? 'border-brand-300 bg-brand-50/50' : 'border-slate-200 bg-white'}`}
+                    key={item.id}
+                  >
+                    <button
+                      aria-label={`勾选订货 ${snap.name}`}
+                      className={`shrink-0 ${selected ? 'text-brand-600' : 'text-slate-300'}`}
+                      onClick={() => void task.toggleOrderItem(item)}
+                      type="button"
+                    >
+                      {selected ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5" />}
+                    </button>
+                    <button
+                      className="min-w-0 flex-1 text-left"
+                      onClick={() => void task.toggleOrderItem(item)}
+                      type="button"
+                    >
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <b className="truncate text-sm text-slate-900">{snap.name}</b>
+                        {!item.product_id ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">目录外</span> : null}
+                      </span>
+                      <span className="block truncate text-[11px] text-slate-500">{snap.spec || '无规格'} · {snap.count_unit}</span>
+                    </button>
+                    {selected ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <input
+                          aria-label={`${snap.name} 订货数量（选填）`}
+                          className="min-h-8 w-16 rounded-lg border border-brand-200 bg-white px-1.5 text-center text-xs font-bold text-slate-900 outline-none focus:border-brand-500"
+                          defaultValue={item.quantity === null ? '' : String(item.quantity)}
+                          inputMode="decimal"
+                          min="0"
+                          onBlur={(e) => {
+                            const raw = e.target.value.trim();
+                            try {
+                              const parsed = normalizeQuantityInput(raw);
+                              if (parsed !== item.quantity) {
+                                void task.updateItemQuantityDirect(item, parsed, true);
+                              }
+                            } catch {
+                              // Keep previous valid value on invalid format
+                            }
+                          }}
+                          placeholder="选填"
+                          type="number"
+                        />
+                        <span className="text-[11px] text-slate-500">{snap.count_unit}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+
+            {submitMessage ? <p className="rounded-xl bg-amber-50 p-2.5 text-xs font-semibold text-amber-900">{submitMessage}</p> : null}
+
+            <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(8rem,1fr)] gap-2 pt-1">
+              <button
+                className="min-h-12 rounded-xl bg-brand-600 px-4 text-sm font-bold text-white shadow-sm active:scale-[0.99]"
+                onClick={finishTask}
+                type="button"
+              >
+                预览与提交（已选 {requestedOrderItems.length} 项）
+              </button>
+              <button
+                className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800"
+                onClick={() => {
+                  setExtraFormMessage(null);
+                  setShowExtraForm(true);
+                }}
+                type="button"
+              >
+                <PackagePlus className="h-4 w-4" aria-hidden="true" />
+                新增目录外
+              </button>
+            </div>
+          </section>
+        ) : null}
+
+        {task.status === 'ready' && !showSummary && (mode === 'inventory' || orderViewMode === 'card') ? (
           <>
             <div className="grid grid-cols-2 gap-3 lg:hidden">
               <button className="min-h-12 rounded-xl bg-white px-4 font-bold text-slate-800 shadow-sm" onClick={() => setShowProcessedDrawer(true)} type="button">
@@ -474,7 +827,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
             <div className={`grid lg:grid-cols-[230px_1fr_230px] ${compact ? 'gap-2.5' : 'gap-4'}`}>
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.processedLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedProcessedItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedProcessedItems} onSelect={task.goToIndex} resolutions={itemResolutions} sourceItems={task.items} />
               </aside>
 
               <section className={`rounded-2xl bg-white shadow-sm ${compact ? 'p-3.5' : 'p-5'}`}>
@@ -530,12 +883,18 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
                   <label className="min-w-0 flex-1">
                     <span className="sr-only">{text.quantityLabel}</span>
                     <input
-                      className={`${compact ? 'h-16 text-4xl' : 'h-24 text-5xl'} w-full rounded-2xl border-2 border-slate-200 bg-slate-50 text-center font-bold text-slate-900 outline-none transition focus:border-brand-500 focus:bg-white`}
+                      className={`${compact ? 'h-16 text-4xl' : 'h-24 text-5xl'} w-full rounded-2xl border-2 bg-slate-50 text-center font-bold text-slate-900 outline-none transition focus:bg-white ${
+                        mode === 'inventory' && task.quantityInput.trim() !== '' && currentInsight?.diagnosis.severity === 'critical'
+                          ? 'border-red-400 bg-red-50/40 focus:border-red-500'
+                          : mode === 'inventory' && task.quantityInput.trim() !== '' && currentInsight?.diagnosis.severity === 'warning'
+                            ? 'border-amber-400 bg-amber-50/30 focus:border-amber-500'
+                            : 'border-slate-200 focus:border-brand-500'
+                      }`}
                       disabled={lifecycleActionLocked}
                       inputMode="decimal"
                       min="0"
                       onChange={(event) => task.setQuantityInput(event.target.value)}
-                      placeholder="0"
+                      placeholder={mode === 'order' ? '选填' : '0'}
                       type="number"
                       value={task.quantityInput}
                     />
@@ -551,6 +910,162 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
                   </button>
                 </div>
                 <p className={`${compact ? 'mt-1.5' : 'mt-3'} text-center text-sm font-semibold text-slate-500`}>{snapshot?.count_unit || '单位'}</p>
+
+                {/* Real-time non-blocking live check strip for inventory (zero modals, zero blocking Next) */}
+                {mode === 'inventory' && task.currentItem && !lifecycleActionLocked ? (() => {
+                  const hasInput = task.quantityInput.trim() !== '';
+                  const diag = currentInsight?.diagnosis;
+                  const stats = currentInsight?.stats;
+                  const severity = hasInput && diag ? diag.severity : 'normal';
+                  const currentResolution = itemResolutions[task.currentItem.id];
+                  const isZeroNow = hasInput && Number(task.quantityInput) === 0;
+                  const prevQty = stats?.prevCount?.converted ? stats.prevCount.convertedQuantity : stats?.prevCount?.rawQuantity ?? null;
+                  const consecutiveZero = prevQty === 0;
+                  const zeroDismissed = dismissedZeroItemIds.includes(task.currentItem.id);
+                  const queuedForArchive = selectedArchiveIds.includes(task.currentItem.id);
+                  const activeTransit = stats?.activeInTransit ?? [];
+
+                  return (
+                    <div className="mt-2 space-y-1.5">
+                      {severity === 'critical' && diag ? (
+                        <div className="rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-900">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="flex min-w-0 items-start gap-1.5 leading-5">
+                              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+                              <span>
+                                <b className="mr-1">{diag.primaryShortLabel}</b>
+                                {activeTransit.length > 0 && diag.flags.some((f) => f.code === 'negative_consumption')
+                                  ? `该货品有 ${activeTransit.length} 笔在途订单尚未登记到货，可能漏登到货。`
+                                  : diag.primaryReason}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {activeTransit.length > 0 ? (
+                              <Link
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-600 px-2.5 py-0.5 text-[11px] font-bold text-white"
+                                to={`/app/arrivals?inTransitId=${encodeURIComponent(activeTransit[0].id)}`}
+                              >
+                                <Truck className="h-3 w-3" aria-hidden="true" />
+                                去补登到货
+                              </Link>
+                            ) : null}
+                            <button
+                              className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-red-700 ring-1 ring-red-200"
+                              onClick={() => setShowItemInsightModal(true)}
+                              type="button"
+                            >
+                              核对明细
+                            </button>
+                            <button
+                              className="rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white"
+                              onClick={() => setShowInlineReasonPicker((c) => !c)}
+                              type="button"
+                            >
+                              {currentResolution ? '已说明原因 ✓' : '确认无误·说明原因'}
+                            </button>
+                          </div>
+                          {showInlineReasonPicker ? (
+                            <div className="mt-2 space-y-1.5 border-t border-red-200/70 pt-2">
+                              <div className="flex flex-wrap gap-1.5">
+                                {STAFF_ANOMALY_REASON_OPTIONS.map((opt) => (
+                                  <button
+                                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                                      currentResolution?.reasonCode === opt.code
+                                        ? 'bg-brand-600 text-white'
+                                        : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                                    }`}
+                                    key={opt.code}
+                                    onClick={() => setItemResolutions((curr) => ({
+                                      ...curr,
+                                      [task.currentItem!.id]: {
+                                        reasonCode: opt.code as InventoryAnomalyReasonCode,
+                                        reasonNote: curr[task.currentItem!.id]?.reasonNote ?? '',
+                                      },
+                                    }))}
+                                    type="button"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                              {currentResolution ? (
+                                <input
+                                  className="ui-input min-h-8 bg-white py-1 text-xs"
+                                  onChange={(e) => setItemResolutions((curr) => ({
+                                    ...curr,
+                                    [task.currentItem!.id]: { ...currentResolution, reasonNote: e.target.value },
+                                  }))}
+                                  placeholder="补充说明（部分原因必填）"
+                                  value={currentResolution.reasonNote}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : severity === 'warning' && diag ? (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/75 px-3 py-1.5 text-xs text-amber-950">
+                          <span className="flex min-w-0 items-center gap-1.5 truncate">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                            <span className="truncate"><b>{diag.primaryShortLabel}</b> · 如确认无误可直接下一个</span>
+                          </span>
+                          <button
+                            className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-amber-900 ring-1 ring-amber-200"
+                            onClick={() => setShowItemInsightModal(true)}
+                            type="button"
+                          >
+                            核对
+                          </button>
+                        </div>
+                      ) : null}
+
+                      {isZeroNow && !zeroDismissed && task.currentItem.product_id && !inventoryRecountOnly && (canRequestProductDeletion || isManager) ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+                          <span>
+                            {consecutiveZero
+                              ? '库存连续两期为 0，以后不再使用了吗？'
+                              : '本次盘点为 0，若不再使用可顺手归档'}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${queuedForArchive ? 'bg-amber-600 text-white' : 'bg-white text-amber-800 ring-1 ring-amber-300'}`}
+                              onClick={() => setSelectedArchiveIds((curr) => (
+                                curr.includes(task.currentItem!.id)
+                                  ? curr.filter((id) => id !== task.currentItem!.id)
+                                  : [...curr, task.currentItem!.id]
+                              ))}
+                              type="button"
+                            >
+                              {queuedForArchive ? '已选提交时归档 ✓' : '申请归档'}
+                            </button>
+                            <button
+                              className="rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200"
+                              onClick={() => setDismissedZeroItemIds((curr) => [...curr, task.currentItem!.id])}
+                              type="button"
+                            >
+                              仅本次用完
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })() : null}
+
+                {mode === 'order' && task.currentItem ? (
+                  <button
+                    className={`mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+                      task.currentItem.status === 'completed'
+                        ? 'bg-brand-600 text-white'
+                        : 'border border-brand-300 bg-brand-50 text-brand-800'
+                    }`}
+                    onClick={() => void task.toggleOrderItem()}
+                    type="button"
+                  >
+                    {task.currentItem.status === 'completed' ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+                    {task.currentItem.status === 'completed' ? '已加入本次订货 ✓（数量选填）' : '勾选加入本次订货（无需填数量）'}
+                  </button>
+                ) : null}
 
                 <div className={`${compact ? 'mt-3 gap-2' : 'mt-6 gap-3'} grid grid-cols-2`}>
                   <button
@@ -648,7 +1163,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
 
               <aside className="hidden rounded-2xl bg-white p-4 shadow-sm lg:block">
                 <h2 className="font-semibold text-slate-900">{text.pendingLabel}列表</h2>
-                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedPendingItems} onSelect={task.goToIndex} sourceItems={task.items} />
+                <ItemList currentId={task.currentItem?.id} insightsByItemId={mode === 'inventory' ? inventoryInsights.insightsByItemId : undefined} items={displayedPendingItems} onSelect={task.goToIndex} resolutions={itemResolutions} sourceItems={task.items} />
               </aside>
             </div>
           </>
@@ -662,6 +1177,7 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
         onClose={() => setShowProcessedDrawer(false)}
         onSelect={task.goToIndex}
         open={showProcessedDrawer}
+        resolutions={itemResolutions}
         sourceItems={task.items}
         title={`${text.processedLabel}列表`}
       />
@@ -672,8 +1188,16 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
         onClose={() => setShowPendingDrawer(false)}
         onSelect={task.goToIndex}
         open={showPendingDrawer}
+        resolutions={itemResolutions}
         sourceItems={task.items}
         title={`${text.pendingLabel}列表`}
+      />
+      <OrderCopyPreviewModal
+        description="复制后可直接粘贴到门店微信群公示。"
+        onClose={() => setShowOrderCopyPreview(false)}
+        open={showOrderCopyPreview}
+        text={staffOrderCopyText}
+        title="订货申请预览与复制"
       />
       {mode === 'inventory' ? (
         <InventoryItemDetailModal
@@ -751,13 +1275,27 @@ function StaffTaskRoutePage({ mode }: TaskRoutePageProps) {
               </button>
             </div>
             <p className="mb-4 text-sm leading-6 text-slate-600">
-              {isManager ? '保存后会同步新增到本店货品数据库，并通知管理员。' : '本次任务临时新增，不会直接写入货品数据库。'}
+              {isManager
+                ? '保存后会同步新增到本店货品数据库，并通知管理员。'
+                : mode === 'order'
+                  ? '目录外货品与到货上报一致，需填写完整信息；提交订货申请时会自动发起新增货品入库审核。'
+                  : '本次任务临时新增，不会直接写入货品数据库。'}
             </p>
             <div className="grid grid-cols-2 gap-3">
-              <input className="col-span-2 min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, name: event.target.value }))} placeholder="货品名称" value={extraForm.name} />
-              <input className="col-span-2 min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, spec: event.target.value }))} placeholder="规格" value={extraForm.spec} />
-              <input className="min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, countUnit: event.target.value }))} placeholder="单位" value={extraForm.countUnit} />
-              <input className="min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" inputMode="decimal" onChange={(event) => setExtraForm((current) => ({ ...current, quantity: event.target.value }))} placeholder="数量" type="number" value={extraForm.quantity} />
+              <input className="col-span-2 min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, name: event.target.value }))} placeholder="货品名称（必填）" value={extraForm.name} />
+              <input className="col-span-2 min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, spec: event.target.value }))} placeholder="规格（必填，如 500g/袋）" value={extraForm.spec} />
+              <input className="min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, countUnit: event.target.value }))} placeholder="最小单位（必填）" value={extraForm.countUnit} />
+              <input className="min-h-11 rounded-xl border border-slate-200 px-3 outline-none focus:border-brand-500" inputMode="decimal" onChange={(event) => setExtraForm((current) => ({ ...current, quantity: event.target.value }))} placeholder={mode === 'order' ? '数量（选填）' : '数量（必填）'} type="number" value={extraForm.quantity} />
+              <select
+                aria-label="货品分类"
+                className="col-span-2 min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-brand-500"
+                onChange={(event) => setExtraForm((current) => ({ ...current, categoryCode: event.target.value as ProductCategoryCode }))}
+                value={extraForm.categoryCode}
+              >
+                {PRODUCT_CATEGORIES.map((category) => (
+                  <option key={category.code} value={category.code}>{category.label}</option>
+                ))}
+              </select>
               <textarea className="col-span-2 min-h-20 rounded-xl border border-slate-200 p-3 outline-none focus:border-brand-500" onChange={(event) => setExtraForm((current) => ({ ...current, note: event.target.value }))} placeholder="备注，可选" value={extraForm.note} />
             </div>
             {extraFormMessage ? <p className="mt-3 rounded-xl bg-accent-50 p-3 text-sm leading-6 text-accent-700">{extraFormMessage}</p> : null}
@@ -851,15 +1389,6 @@ function StatePanel({ title, body }: { title: string; body: string }) {
   );
 }
 
-function SummaryStat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-2xl bg-slate-50 p-3">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
-    </div>
-  );
-}
-
 interface TaskDrawerProps {
   currentId?: string;
   insightsByItemId?: Record<string, InventoryItemInsight>;
@@ -867,11 +1396,12 @@ interface TaskDrawerProps {
   onClose: () => void;
   onSelect: (index: number) => void;
   open: boolean;
+  resolutions?: Record<string, ItemAnomalyResolutionDraft>;
   sourceItems: TaskItemRow[];
   title: string;
 }
 
-function TaskDrawer({ currentId, insightsByItemId, items, onClose, onSelect, open, sourceItems, title }: TaskDrawerProps) {
+function TaskDrawer({ currentId, insightsByItemId, items, onClose, onSelect, open, resolutions, sourceItems, title }: TaskDrawerProps) {
   if (!open) {
     return null;
   }
@@ -888,7 +1418,7 @@ function TaskDrawer({ currentId, insightsByItemId, items, onClose, onSelect, ope
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
-        <ItemList currentId={currentId} insightsByItemId={insightsByItemId} items={items} onClose={onClose} onSelect={onSelect} sourceItems={sourceItems} />
+        <ItemList currentId={currentId} insightsByItemId={insightsByItemId} items={items} onClose={onClose} onSelect={onSelect} resolutions={resolutions} sourceItems={sourceItems} />
       </div>
     </div>
   );
@@ -900,10 +1430,11 @@ interface ItemListProps {
   items: TaskItemRow[];
   onClose?: () => void;
   onSelect: (index: number) => void;
+  resolutions?: Record<string, ItemAnomalyResolutionDraft>;
   sourceItems: TaskItemRow[];
 }
 
-function ItemList({ currentId, insightsByItemId, items, onClose, onSelect, sourceItems }: ItemListProps) {
+function ItemList({ currentId, insightsByItemId, items, onClose, onSelect, resolutions, sourceItems }: ItemListProps) {
   if (items.length === 0) {
     return <p className="mt-3 text-sm leading-6 text-slate-600">暂无货品。</p>;
   }
@@ -913,13 +1444,20 @@ function ItemList({ currentId, insightsByItemId, items, onClose, onSelect, sourc
       {items.map((item) => {
         const snapshot = asProductSnapshot(item.product_snapshot);
         const originalIndex = sourceItems.findIndex((source) => source.id === item.id);
-        const statusLabel = item.status === 'no_order_needed' ? '无需订货' : item.quantity === null ? snapshot.spec : `${item.quantity} ${snapshot.count_unit}`;
-        const stats = insightsByItemId?.[item.id]?.stats;
+        const statusLabel = item.status === 'no_order_needed' ? '无需订货' : item.quantity === null ? (item.status === 'completed' ? '已勾选订货' : snapshot.spec) : `${item.quantity} ${snapshot.count_unit}`;
+        const insight = insightsByItemId?.[item.id];
+        const stats = insight?.stats;
+        const severity = item.quantity !== null && insight ? insight.diagnosis.severity : 'normal';
+        const resolved = Boolean(resolutions?.[item.id]);
         return (
           <button
             className={[
               'w-full rounded-xl border p-3 text-left text-sm leading-5 transition active:scale-[0.99]',
-              item.id === currentId ? 'border-brand-600 bg-brand-50' : 'border-slate-200 bg-white',
+              item.id === currentId
+                ? 'border-brand-600 bg-brand-50'
+                : severity === 'critical' && !resolved
+                  ? 'border-red-200 bg-red-50/40'
+                  : 'border-slate-200 bg-white',
             ].join(' ')}
             key={item.id}
             onClick={() => {
@@ -930,9 +1468,18 @@ function ItemList({ currentId, insightsByItemId, items, onClose, onSelect, sourc
           >
             <span className="flex items-start justify-between gap-2 font-semibold text-slate-900">
               <span>{originalIndex + 1}. {snapshot.name}</span>
-              {item.product_action_status === 'deletion_requested' ? (
-                <span className="shrink-0 rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700">申请删除</span>
-              ) : null}
+              <span className="flex shrink-0 items-center gap-1">
+                {severity === 'critical' ? (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${resolved ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}`}>
+                    {resolved ? '已说明' : '需复核'}
+                  </span>
+                ) : severity === 'warning' ? (
+                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">关注</span>
+                ) : null}
+                {item.product_action_status === 'deletion_requested' ? (
+                  <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700">申请删除</span>
+                ) : null}
+              </span>
             </span>
             <span className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
               <span className="truncate">{statusLabel}</span>

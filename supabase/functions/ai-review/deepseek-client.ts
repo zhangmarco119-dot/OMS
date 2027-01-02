@@ -116,7 +116,7 @@ const suggestionFromUnknown = (value: unknown): AiSuggestion | null => {
 // still contain a BOM, prose or more than one Markdown fence. Locate only the
 // first structurally complete object. Braces inside JSON strings do not affect
 // balancing, including after an escaped backslash or quote.
-const firstBalancedJsonObject = (value: string) => {
+export const firstBalancedJsonObject = (value: string) => {
   let start = -1;
   let depth = 0;
   let inString = false;
@@ -254,8 +254,12 @@ const safeBaseUrl = (value: string | undefined) => {
 
 const defaultSleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
+export type ChatContentPart =
+  | { text: string; type: 'text' }
+  | { image_url: { detail?: 'auto' | 'low' | 'high'; url: string }; type: 'image_url' };
+
 export interface ChatMessage {
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   name?: string;
   role: 'system' | 'user' | 'assistant' | 'tool';
   tool_call_id?: string;
@@ -342,6 +346,19 @@ export class DeepSeekClient {
       });
 
       if (!response.ok) {
+        let errorText = '';
+        try {
+          errorText = (await response.text()).slice(0, 600);
+        } catch {
+          errorText = '';
+        }
+        if (response.status === 400 && /image_url|vision|multimodal|unknown variant|content.*array|not support.*image/i.test(errorText)) {
+          throw new DeepSeekReviewError(
+            'MODEL_VISION_UNSUPPORTED',
+            '当前配置的大模型不支持图片识别（image_url）。',
+            false,
+          );
+        }
         const error = publicHttpError(response.status);
         throw new DeepSeekReviewError(error.code, error.message, error.retryable, retryAfterMilliseconds(response));
       }

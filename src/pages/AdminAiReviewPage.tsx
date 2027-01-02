@@ -1,4 +1,4 @@
-import { Bot, CheckCircle2, KeyRound, RefreshCw, Sliders, Sparkles, TriangleAlert } from 'lucide-react';
+import { Bot, Camera, CheckCircle2, KeyRound, RefreshCw, Sliders, Sparkles, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import { PageShell } from '../components/layout/PageShell';
@@ -11,6 +11,7 @@ import {
   listAiProviderModels,
   loadAiProviderConfig,
   saveAiProviderConfig,
+  saveAiVisionConfig,
   type AiProviderConfig,
 } from '../services/ai-review.service';
 import {
@@ -35,6 +36,13 @@ export function AdminAiReviewPage() {
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
   });
+  const [visionForm, setVisionForm] = useState({
+    visionApiKey: '',
+    visionBaseUrl: '',
+    visionModel: '',
+  });
+  const [savingVision, setSavingVision] = useState(false);
+  const [visionMessage, setVisionMessage] = useState('');
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
@@ -64,6 +72,11 @@ export function AdminAiReviewPage() {
         baseUrl: provider.baseUrl || 'https://api.deepseek.com',
         model: provider.model || 'deepseek-chat',
       }));
+      setVisionForm({
+        visionApiKey: '',
+        visionBaseUrl: provider.visionBaseUrl ?? '',
+        visionModel: provider.visionModel ?? '',
+      });
       setOverview(nextOverview);
       setSettingsForm(nextOverview.settings);
       setPhase('ready');
@@ -113,6 +126,42 @@ export function AdminAiReviewPage() {
       setProviderMessage(error instanceof Error ? error.message : '清除 API Key 失败。');
     } finally {
       setSavingProvider(false);
+    }
+  };
+
+  const saveVision = async () => {
+    if (!supabase) return;
+    setSavingVision(true);
+    setVisionMessage('');
+    try {
+      const saved = await saveAiVisionConfig(supabase, {
+        visionApiKey: visionForm.visionApiKey.trim() || null,
+        visionBaseUrl: visionForm.visionBaseUrl.trim() || null,
+        visionModel: visionForm.visionModel.trim() || null,
+      });
+      setProviderConfig(saved);
+      setVisionForm((current) => ({ ...current, visionApiKey: '' }));
+      setVisionMessage('视觉识图模型配置已保存（订货截图解析将优先使用此配置）。');
+    } catch (error) {
+      setVisionMessage(error instanceof Error ? error.message : '保存视觉模型配置失败。');
+    } finally {
+      setSavingVision(false);
+    }
+  };
+
+  const clearVision = async () => {
+    if (!supabase) return;
+    setSavingVision(true);
+    setVisionMessage('');
+    try {
+      const saved = await saveAiVisionConfig(supabase, { clearAll: true });
+      setProviderConfig(saved);
+      setVisionForm({ visionApiKey: '', visionBaseUrl: '', visionModel: '' });
+      setVisionMessage('已恢复为复用上方主模型配置。');
+    } catch (error) {
+      setVisionMessage(error instanceof Error ? error.message : '重置视觉模型配置失败。');
+    } finally {
+      setSavingVision(false);
     }
   };
 
@@ -273,6 +322,63 @@ export function AdminAiReviewPage() {
                 ) : null}
               </div>
               {providerMessage ? <p className="text-xs font-medium text-brand-700">{providerMessage}</p> : null}
+            </div>
+          </SectionCard>
+
+          {/* 1b. Optional Vision Model Config for Order Screenshot Parsing */}
+          <SectionCard className="p-4">
+            <SectionHeader
+              action={
+                <StatusBadge tone={providerConfig?.visionModel || providerConfig?.visionApiKeyConfigured ? 'success' : 'neutral'}>
+                  {providerConfig?.visionModel ? `独立模型 · ${providerConfig.visionModel}` : '默认复用主模型'}
+                </StatusBadge>
+              }
+              description="选填：用于「在途补录 · 订货截图自动解析」（支持门店管家/淘宝长截图）。若主模型不支持识图，可在此单独填支持视觉的 OpenAI 兼容接口（如通义千问 qwen-vl-max、豆包视觉、Gemini 等）。"
+              icon={Camera}
+              title="截图识别（视觉）模型配置（选填）"
+            />
+            <div className="mt-3 space-y-2.5">
+              <label className="block text-xs font-semibold text-slate-600">
+                视觉接口地址 Base URL（留空复用主接口）
+                <input
+                  className="ui-input mt-1"
+                  onChange={(event) => setVisionForm((current) => ({ ...current, visionBaseUrl: event.target.value }))}
+                  placeholder="例如 https://dashscope.aliyuncs.com/compatible-mode/v1"
+                  value={visionForm.visionBaseUrl}
+                />
+              </label>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="block text-xs font-semibold text-slate-600">
+                  视觉 API Key（留空复用主 Key）
+                  <input
+                    className="ui-input mt-1"
+                    onChange={(event) => setVisionForm((current) => ({ ...current, visionApiKey: event.target.value }))}
+                    placeholder={providerConfig?.visionApiKeyConfigured ? `已单独配置，尾号 ${providerConfig.visionApiKeyLast4}` : '留空则复用上方主 Key'}
+                    type="password"
+                    value={visionForm.visionApiKey}
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-600">
+                  视觉模型名称（留空复用主模型）
+                  <input
+                    className="ui-input mt-1"
+                    onChange={(event) => setVisionForm((current) => ({ ...current, visionModel: event.target.value }))}
+                    placeholder="例如 qwen-vl-max / gpt-4o-mini"
+                    value={visionForm.visionModel}
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button className="ui-button-primary min-h-9 px-3.5 text-xs" disabled={savingVision} onClick={() => void saveVision()} type="button">
+                  {savingVision ? '保存中…' : '保存视觉模型配置'}
+                </button>
+                {(providerConfig?.visionModel || providerConfig?.visionBaseUrl || providerConfig?.visionApiKeyConfigured) ? (
+                  <button className="ui-button-secondary min-h-9 px-3 text-xs" disabled={savingVision} onClick={() => void clearVision()} type="button">
+                    恢复复用主模型
+                  </button>
+                ) : null}
+              </div>
+              {visionMessage ? <p className="text-xs font-medium text-brand-700">{visionMessage}</p> : null}
             </div>
           </SectionCard>
 

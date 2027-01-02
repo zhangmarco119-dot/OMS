@@ -27,6 +27,9 @@ const loadProviderConfig = async () => {
       api_key?: string;
       base_url?: string;
       model?: string;
+      vision_api_key?: string | null;
+      vision_base_url?: string | null;
+      vision_model?: string | null;
     };
   } catch {
     return null;
@@ -50,6 +53,17 @@ const handler = createAiReviewHandler({
     });
   },
   serviceClient,
+  visionClient: async () => {
+    const config = await loadProviderConfig();
+    const apiKey = config?.vision_api_key?.trim() || config?.api_key?.trim() || optionalEnv('DEEPSEEK_API_KEY');
+    if (!apiKey) throw new Error('Missing AI API key');
+    return new DeepSeekClient({
+      apiKey,
+      baseUrl: config?.vision_base_url?.trim() || config?.base_url || optionalEnv('DEEPSEEK_API_BASE_URL'),
+      model: config?.vision_model?.trim() || config?.model || undefined,
+      timeoutMs: 55_000,
+    });
+  },
   workerSecret: optionalEnv('AI_REVIEW_WORKER_SECRET'),
 });
 

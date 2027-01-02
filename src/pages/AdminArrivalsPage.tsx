@@ -1,4 +1,4 @@
-import { CalendarDays, RefreshCw } from 'lucide-react';
+import { CalendarDays, RefreshCw, Truck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -113,6 +113,7 @@ export function AdminArrivalsPage() {
             <span className="truncate text-xs text-slate-500">共 {status === 'loading' ? '—' : count} 条</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <Link className="ui-button-secondary min-h-9 gap-1.5 border-brand-200 bg-brand-50/50 px-2.5 py-1 text-xs text-brand-800" to="/app/admin/arrivals/in-transit"><Truck className="h-4 w-4" aria-hidden="true" />在途监控</Link>
             <Link className="ui-button-secondary min-h-9 gap-1.5 px-2.5 py-1 text-xs" to="/app/admin/arrivals/summary"><CalendarDays className="h-4 w-4" aria-hidden="true" />到货汇总</Link>
             <button aria-label="刷新到货记录" className="ui-icon-button h-9 min-h-9 w-9" onClick={() => void load({ force: true })} type="button"><RefreshCw className="h-4 w-4" aria-hidden="true" /></button>
           </div>

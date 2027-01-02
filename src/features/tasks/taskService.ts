@@ -333,12 +333,39 @@ export const updateTaskItemQuantity = async (
   client: Client,
   item: TaskItemRow,
   quantity: number | null,
+  options?: { keepCompletedWhenNull?: boolean },
 ) => {
+  const nextStatus = quantity === null
+    ? (options?.keepCompletedWhenNull ? 'completed' : 'pending')
+    : 'completed';
   const { data, error } = await client
     .from('task_items')
     .update({
       quantity,
-      status: quantity === null ? 'pending' : 'completed',
+      status: nextStatus,
+    })
+    .eq('id', item.id)
+    .eq('store_id', item.store_id)
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return data;
+};
+
+export const toggleOrderTaskItemSelected = async (
+  client: Client,
+  item: TaskItemRow,
+  selected: boolean,
+) => {
+  const { data, error } = await client
+    .from('task_items')
+    .update({
+      quantity: selected ? item.quantity : null,
+      status: selected ? 'completed' : 'pending',
     })
     .eq('id', item.id)
     .eq('store_id', item.store_id)
@@ -375,10 +402,11 @@ export const markTaskItemNoOrderNeeded = async (
 };
 
 export interface ExtraTaskItemInput {
+  categoryCode?: Database['public']['Tables']['products']['Row']['category_code'];
   name: string;
   spec: string;
   countUnit: string;
-  quantity: number;
+  quantity: number | null;
   note?: string;
 }
 
@@ -405,6 +433,7 @@ export const addExtraTaskItem = async (
       store_id: task.store_id,
       product_id: null,
       product_snapshot: {
+        category_code: input.categoryCode ?? 'other_food',
         product_id: null,
         name: input.name,
         spec: input.spec,
@@ -437,6 +466,7 @@ export const managerAddProductFromTask = async (
   input: ManagerAddProductInput,
 ) => {
   const { data, error } = await client.rpc('manager_add_product_from_task', {
+    p_category_code: input.categoryCode ?? 'other_food',
     p_task_id: task.id,
     p_name: input.name,
     p_spec: input.spec,

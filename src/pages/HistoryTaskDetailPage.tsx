@@ -1,4 +1,4 @@
-import { FileSpreadsheet } from 'lucide-react';
+import { CheckSquare, Copy, FileSpreadsheet, PackageCheck, Square } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 
@@ -7,6 +7,7 @@ import { ErrorState, LoadingState, StatusBadge } from '../components/ui/Feedback
 import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { loadSubmittedTaskDetailView, type HistoryTask } from '../features/history/historyService';
+import { getAnomalyReasonLabel } from '../features/inventory-analytics/anomalyResolution';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
 import { InventoryStatusFilterBar } from '../features/inventory-analytics/InventoryStatusFilterBar';
 import {
@@ -19,6 +20,14 @@ import { formatCompactQty } from '../features/inventory-analytics/unitConversion
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
 import { useLongPressReorder } from '../features/inventory-analytics/useLongPressReorder';
+import { AdminAccountabilitySection } from '../features/procurement/AdminAccountabilitySection';
+import { OrderCopyPreviewModal } from '../features/procurement/OrderCopyPreviewModal';
+import {
+  buildAdminOrderConfirmationCopyText,
+  buildStaffOrderCopyText,
+  ORDER_PLATFORM_LABELS,
+  type OrderPlatformCode,
+} from '../features/procurement/procurementCopyText';
 import { asProductSnapshot } from '../features/tasks/taskCalculations';
 import type { TaskWithItems } from '../features/tasks/taskService';
 import { supabase } from '../lib/supabase';
@@ -26,6 +35,12 @@ import {
   formatCompactArrivalText,
   triggerStoreInventoryCalibration,
 } from '../services/inventory-analytics.service';
+import {
+  confirmOrderTask,
+  defaultProcurementTrackingSettings,
+  loadProcurementTrackingSettings,
+  type ProcurementTrackingSettings,
+} from '../services/procurement.service';
 import type { TaskType } from '../types/domain';
 
 const taskTypeLabel: Record<TaskType, string> = { inventory: '点货单', order: '订货单' };
@@ -54,9 +69,17 @@ export function HistoryTaskDetailPage() {
   const [message, setMessage] = useState('');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [activeStatusFilter, setActiveStatusFilter] = useState<InventoryStatusFilterKey | null>(null);
+  const [copyModal, setCopyModal] = useState<{ description?: string; text: string; title: string } | null>(null);
+  const [trackingSettings, setTrackingSettings] = useState<ProcurementTrackingSettings>(defaultProcurementTrackingSettings);
+  const [selectedOrderItemIds, setSelectedOrderItemIds] = useState<string[]>([]);
+  const [orderPlatform, setOrderPlatform] = useState<OrderPlatformCode>('general');
+  const [confirmingOrder, setConfirmingOrder] = useState(false);
+  const [orderConfirmFeedback, setOrderConfirmFeedback] = useState<string | null>(null);
 
   const isAdmin = auth.profile?.role === 'admin';
   const isInventory = view?.detail.task.task_type === 'inventory';
+  const isOrder = view?.detail.task.task_type === 'order';
+  const isOrderConfirmed = view?.detail.task.order_review_status === 'confirmed';
 
   const load = useCallback(async () => {
     if (!supabase || !auth.profile || !taskId) {
@@ -78,6 +101,101 @@ export function HistoryTaskDetailPage() {
   }, [auth.profile, taskId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!supabase || !isOrder || !isAdmin) return;
+    void loadProcurementTrackingSettings(supabase)
+      .then(setTrackingSettings)
+      .catch(() => undefined);
+  }, [isAdmin, isOrder]);
+
+  useEffect(() => {
+    if (!view || view.detail.task.task_type !== 'order') return;
+    const requested = view.detail.items.filter((item) => item.status === 'completed');
+    const alreadyReviewed = view.detail.task.order_review_status === 'confirmed';
+    setSelectedOrderItemIds(
+      alreadyReviewed
+        ? requested.filter((item) => item.order_confirmed === true).map((item) => item.id)
+        : requested.map((item) => item.id),
+    );
+    const savedPlatform = view.detail.task.order_default_platform;
+    if (savedPlatform === 'mendian_guanjia' || savedPlatform === 'taobao_ecommerce' || savedPlatform === 'other' || savedPlatform === 'general') {
+      setOrderPlatform(savedPlatform);
+    }
+  }, [view]);
+
+  const requestedOrderItems = useMemo(
+    () => (isOrder ? (view?.detail.items.filter((item) => item.status === 'completed') ?? []) : []),
+    [isOrder, view?.detail.items],
+  );
+
+  const expectedOrderDays = orderPlatform === 'mendian_guanjia'
+    ? trackingSettings.mendian_guanjia_in_transit_days
+    : trackingSettings.default_in_transit_days;
+
+  const toggleOrderItemCheck = (itemId: string) => {
+    setSelectedOrderItemIds((current) => (
+      current.includes(itemId) ? current.filter((id) => id !== itemId) : [...current, itemId]
+    ));
+  };
+
+  const openStaffOrderPreview = () => {
+    if (!view) return;
+    setCopyModal({
+      description: '可直接一键复制后粘贴到门店微信群进行公示。',
+      text: buildStaffOrderCopyText({
+        items: view.detail.items,
+        storeName: view.summary.storeName,
+        submittedAt: view.detail.task.submitted_at,
+        submitterName: view.summary.submitterName,
+      }),
+      title: '订货申请预览与复制',
+    });
+  };
+
+  const openAdminConfirmPreview = (confirmedIds?: string[], platform?: OrderPlatformCode, days?: number) => {
+    if (!view) return;
+    const activePlatform = platform ?? orderPlatform;
+    const activeDays = days ?? (activePlatform === 'mendian_guanjia'
+      ? trackingSettings.mendian_guanjia_in_transit_days
+      : trackingSettings.default_in_transit_days);
+    setCopyModal({
+      description: '已订货品标注 ✓，未订货品标注 ✗，可直接一键复制发微信群公示。',
+      text: buildAdminOrderConfirmationCopyText({
+        confirmedItemIds: confirmedIds ?? selectedOrderItemIds,
+        expectedDays: activeDays,
+        items: view.detail.items,
+        platform: activePlatform,
+        reviewedAt: view.detail.task.order_reviewed_at ?? new Date().toISOString(),
+        storeName: view.summary.storeName,
+      }),
+      title: '采购确认公示预览（✓ / ✗）',
+    });
+  };
+
+  const handleConfirmOrder = async () => {
+    if (!supabase || !view || confirmingOrder) return;
+    setConfirmingOrder(true);
+    setOrderConfirmFeedback(null);
+    try {
+      const result = await confirmOrderTask(supabase, {
+        confirmedItemIds: selectedOrderItemIds,
+        expectedDays: expectedOrderDays,
+        platform: orderPlatform,
+        taskId: view.detail.task.id,
+      });
+      const confirmedCount = Number(result.confirmed_count ?? selectedOrderItemIds.length);
+      const unconfirmedCount = Number(result.unconfirmed_count ?? (requestedOrderItems.length - selectedOrderItemIds.length));
+      setOrderConfirmFeedback(`已确认订货 ${confirmedCount} 项（转入在途，最长 ${expectedOrderDays} 天内核查到货），未订 ${unconfirmedCount} 项。`);
+      openAdminConfirmPreview(selectedOrderItemIds, orderPlatform, expectedOrderDays);
+      window.dispatchEvent(new Event('storehub:todos-changed'));
+      await load();
+    } catch (error) {
+      setOrderConfirmFeedback(error instanceof Error ? error.message : '确认订货失败，请重试。');
+    } finally {
+      setConfirmingOrder(false);
+    }
+  };
 
   const inventoryInsights = useInventoryPeriodInsights({
     enabled: Boolean(status === 'ready' && view && isInventory),
@@ -192,14 +310,44 @@ export function HistoryTaskDetailPage() {
       <SectionCard className="p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0"><p className="text-xs font-bold text-brand-700">{view.summary.storeName}</p><h2 className="mt-1 text-xl font-bold text-slate-900">{formatDateTime(view.detail.task.submitted_at)}</h2></div>
-          <StatusBadge tone="success">已提交</StatusBadge>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+            {isOrder ? (
+              <StatusBadge tone={isOrderConfirmed ? 'success' : 'warning'}>
+                {isOrderConfirmed ? '已确认采购 · 在途追踪中' : '待管理员确认采购'}
+              </StatusBadge>
+            ) : (
+              <StatusBadge tone="success">已提交</StatusBadge>
+            )}
+          </div>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-4">
           <Info label={isInventory ? '点货人' : '订货人'} value={view.summary.submitterName} />
-          <Info label="货品数量" value={`${view.summary.itemCount} 项`} />
+          <Info label="货品数量" value={`${isOrder ? requestedOrderItems.length : view.summary.itemCount} 项`} />
           <Info label="门店" value={view.summary.storeShortName} />
           <Info label="单据编号" value={view.detail.task.id.slice(0, 8)} />
         </div>
+        {isOrder ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              className="ui-button-secondary min-h-9 gap-1.5 px-3 text-xs"
+              onClick={openStaffOrderPreview}
+              type="button"
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              预览并复制订货申请
+            </button>
+            {isAdmin && isOrderConfirmed ? (
+              <button
+                className="ui-button-primary min-h-9 gap-1.5 px-3 text-xs"
+                onClick={() => openAdminConfirmPreview()}
+                type="button"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                复制确认公示（✓/✗）
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {isInventory && inventoryInsights.context ? (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-brand-50/50 px-3 py-2 text-xs text-slate-600 tabular-nums">
             <span>
@@ -218,6 +366,71 @@ export function HistoryTaskDetailPage() {
           </div>
         ) : null}
       </SectionCard>
+
+      {isOrder && isAdmin ? (
+        <SectionCard className="border-brand-200/80 bg-brand-50/35 p-3.5 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PackageCheck className="h-4 w-4 text-brand-700" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-slate-900">采购确认与在途登记（勾选已订货品）</h2>
+            </div>
+            <span className="text-xs font-bold text-brand-800 tabular-nums">
+              已勾 {selectedOrderItemIds.length} / {requestedOrderItems.length} 项
+            </span>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            在下方逐条勾选本次实际已下单的货品，未订的不勾。提交后勾中货品自动进入在途追踪，并生成带 ✓ / ✗ 的群公示内容一键复制。
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {(['general', 'mendian_guanjia', 'taobao_ecommerce'] as OrderPlatformCode[]).map((code) => {
+              const days = code === 'mendian_guanjia'
+                ? trackingSettings.mendian_guanjia_in_transit_days
+                : trackingSettings.default_in_transit_days;
+              return (
+                <button
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${orderPlatform === code ? 'bg-brand-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}
+                  key={code}
+                  onClick={() => setOrderPlatform(code)}
+                  type="button"
+                >
+                  {ORDER_PLATFORM_LABELS[code]}（{days}天）
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              onClick={() => setSelectedOrderItemIds(requestedOrderItems.map((item) => item.id))}
+              type="button"
+            >
+              全选已订
+            </button>
+            <button
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              onClick={() => setSelectedOrderItemIds([])}
+              type="button"
+            >
+              全部取消
+            </button>
+            <button
+              className="ui-button-primary ml-auto min-h-9 px-4 text-xs"
+              disabled={confirmingOrder || requestedOrderItems.length === 0}
+              onClick={() => void handleConfirmOrder()}
+              type="button"
+            >
+              {confirmingOrder ? '正在提交…' : isOrderConfirmed ? '更新已订勾选并生成公示' : '确认已订并转入在途'}
+            </button>
+          </div>
+          {orderConfirmFeedback ? (
+            <p className="mt-2.5 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-brand-800">{orderConfirmFeedback}</p>
+          ) : null}
+        </SectionCard>
+      ) : null}
+
+      {isInventory && isAdmin ? (
+        <AdminAccountabilitySection compact taskId={view.detail.task.id} />
+      ) : null}
 
       <SectionCard className="p-3 sm:p-4">
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -248,7 +461,13 @@ export function HistoryTaskDetailPage() {
           {visibleActiveItems.map((item, activeIndex) => {
             const snapshot = asProductSnapshot(item.product_snapshot);
             const actionStatus = item.product_action_status === 'deletion_requested' ? '申请删除' : item.product_action_status === 'archive_requested' ? '申请归档' : item.product_action_status === 'deletion_approved' ? '已确认删除' : item.product_action_status === 'archive_approved' ? '已确认归档' : item.product_action_status === 'deletion_ignored' ? '删除已拒绝' : item.product_action_status === 'archive_ignored' ? '归档已拒绝' : '';
-            const quantity = item.status === 'no_order_needed' ? '-' : `${item.quantity ?? '-'}${item.quantity === null ? '' : ` ${snapshot.count_unit}`}`;
+            const quantity = item.status === 'no_order_needed'
+              ? '-'
+              : item.quantity === null
+                ? (isOrder ? '未填数量' : '-')
+                : `${item.quantity} ${snapshot.count_unit}`;
+            const orderCheckable = Boolean(isOrder && isAdmin && item.status === 'completed');
+            const orderChecked = orderCheckable ? selectedOrderItemIds.includes(item.id) : item.order_confirmed === true;
             const insight = isInventory ? inventoryInsights.insightsByItemId[item.id] : undefined;
             const stats = insight?.stats;
             const diag = insight?.diagnosis;
@@ -261,23 +480,52 @@ export function HistoryTaskDetailPage() {
               ? 'border-red-300 bg-red-50/75 hover:border-red-400'
               : itemHasAlert && diag?.severity === 'warning'
                 ? 'border-amber-300 bg-amber-50/75 hover:border-amber-400'
-                : 'border-slate-200 bg-white hover:border-slate-300';
+                : orderCheckable && orderChecked
+                  ? 'border-brand-300 bg-brand-50/35 hover:border-brand-400'
+                  : 'border-slate-200 bg-white hover:border-slate-300';
 
             return <div key={item.id} {...(dragHandle?.props ?? {})}>
               <article
-                className={`rounded-xl border p-3 select-none ${dragHandle?.isDragging ? '' : 'transition'} ${insight ? 'cursor-pointer' : ''} ${cardTone} ${floatingClass}`}
+                className={`rounded-xl border p-3 select-none ${dragHandle?.isDragging ? '' : 'transition'} ${insight || orderCheckable ? 'cursor-pointer' : ''} ${cardTone} ${floatingClass}`}
                 onClick={() => {
                   if (dragReorder.wasJustDragged()) return;
+                  if (orderCheckable) {
+                    toggleOrderItemCheck(item.id);
+                    return;
+                  }
                   if (insight) setSelectedItemId(item.id);
                 }}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <b className="text-slate-900">{activeIndex + 1}. {snapshot.name}</b>
-                      {item.is_extra_item ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">本次新增</span> : null}
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    {orderCheckable ? (
+                      <span className={`mt-0.5 shrink-0 ${orderChecked ? 'text-brand-600' : 'text-slate-300'}`} aria-hidden="true">
+                        {orderChecked ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5" />}
+                      </span>
+                    ) : null}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <b className="text-slate-900">{activeIndex + 1}. {snapshot.name}</b>
+                        {item.is_extra_item ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">本次新增</span> : null}
+                        {isOrder && item.status === 'completed' && (isOrderConfirmed || orderCheckable) ? (
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${orderChecked ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-500'}`}>
+                            {orderChecked ? '已订 ✓' : '未订 ✗'}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 truncate text-xs text-slate-500">{snapshot.spec || '无规格'}</p>
+                      {isInventory && item.anomaly_reason_code ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                            员工说明：{getAnomalyReasonLabel(item.anomaly_reason_code)}
+                            {item.anomaly_reason_note ? `（${item.anomaly_reason_note}）` : ''}
+                          </span>
+                          {item.exclude_from_baseline ? (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">已隔离出消耗基准</span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
-                    <p className="mt-1 truncate text-xs text-slate-500">{snapshot.spec || '无规格'}</p>
                   </div>
                   <div className="shrink-0 text-right">
                     <strong className="block text-base leading-6 tabular-nums text-slate-900">{quantity}</strong>
@@ -372,6 +620,14 @@ export function HistoryTaskDetailPage() {
         staffNote={view.detail.items.find((item) => item.id === selectedItemId)?.staff_note}
         storeId={view.detail.task.store_id}
         taskId={view.detail.task.id}
+      />
+
+      <OrderCopyPreviewModal
+        description={copyModal?.description}
+        onClose={() => setCopyModal(null)}
+        open={Boolean(copyModal)}
+        text={copyModal?.text ?? ''}
+        title={copyModal?.title ?? '预览与复制'}
       />
     </> : null}
   </PageShell>;

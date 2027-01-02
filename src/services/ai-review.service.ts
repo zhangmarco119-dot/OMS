@@ -96,6 +96,10 @@ export interface AiProviderConfig {
   baseUrl: string;
   configuredAt: string;
   model: string;
+  visionApiKeyConfigured?: boolean;
+  visionApiKeyLast4?: string | null;
+  visionBaseUrl?: string | null;
+  visionModel?: string | null;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
@@ -165,6 +169,10 @@ export const loadAiProviderConfig = async (client: Client): Promise<AiProviderCo
     baseUrl: textValue(data.base_url),
     configuredAt: textValue(data.configured_at),
     model: textValue(data.model, 'deepseek-v4-pro'),
+    visionApiKeyConfigured: data.vision_api_key_configured === true,
+    visionApiKeyLast4: nullableText(data.vision_api_key_last4),
+    visionBaseUrl: nullableText(data.vision_base_url),
+    visionModel: nullableText(data.vision_model),
   };
 };
 
@@ -184,6 +192,40 @@ export const saveAiProviderConfig = async (
     baseUrl: textValue(data.base_url),
     configuredAt: textValue(data.configured_at),
     model: textValue(data.model, 'deepseek-v4-pro'),
+    visionApiKeyConfigured: data.vision_api_key_configured === true,
+    visionApiKeyLast4: nullableText(data.vision_api_key_last4),
+    visionBaseUrl: nullableText(data.vision_base_url),
+    visionModel: nullableText(data.vision_model),
+  };
+};
+
+export const saveAiVisionConfig = async (
+  client: Client,
+  input: {
+    clearAll?: boolean;
+    clearVisionApiKey?: boolean;
+    visionApiKey?: string | null;
+    visionBaseUrl?: string | null;
+    visionModel?: string | null;
+  },
+): Promise<AiProviderConfig> => {
+  const data = asRecord(await callRpc(client, 'admin_save_ai_vision_config', {
+    p_clear_all: input.clearAll === true,
+    p_clear_vision_api_key: input.clearVisionApiKey === true,
+    p_vision_api_key: input.visionApiKey ?? null,
+    p_vision_base_url: input.visionBaseUrl ?? null,
+    p_vision_model: input.visionModel ?? null,
+  }));
+  return {
+    apiKeyConfigured: data.api_key_configured === true,
+    apiKeyLast4: nullableText(data.api_key_last4),
+    baseUrl: textValue(data.base_url),
+    configuredAt: textValue(data.configured_at),
+    model: textValue(data.model, 'deepseek-v4-pro'),
+    visionApiKeyConfigured: data.vision_api_key_configured === true,
+    visionApiKeyLast4: nullableText(data.vision_api_key_last4),
+    visionBaseUrl: nullableText(data.vision_base_url),
+    visionModel: nullableText(data.vision_model),
   };
 };
 

@@ -623,8 +623,8 @@ export type Database = {
         Relationships: [];
       };
       product_creation_requests: {
-        Row: { arrival_item_id: string; category_code: 'fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable'; count_unit: string; created_at: string; id: string; name: string; product_id: string | null; report_id: string; requested_by: string; review_note: string | null; reviewed_at: string | null; reviewed_by: string | null; spec: string; status: 'pending' | 'approved' | 'rejected'; store_id: string; updated_at: string };
-        Insert: { arrival_item_id: string; category_code: 'fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable'; count_unit: string; created_at?: string; id?: string; name: string; product_id?: string | null; report_id: string; requested_by: string; review_note?: string | null; reviewed_at?: string | null; reviewed_by?: string | null; spec: string; status?: 'pending' | 'approved' | 'rejected'; store_id: string; updated_at?: string };
+        Row: { arrival_item_id: string | null; category_code: 'fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable'; count_unit: string; created_at: string; id: string; name: string; product_id: string | null; report_id: string | null; requested_by: string; review_note: string | null; reviewed_at: string | null; reviewed_by: string | null; source_type?: 'arrival' | 'order'; spec: string; status: 'pending' | 'approved' | 'rejected'; store_id: string; task_id?: string | null; task_item_id?: string | null; updated_at: string };
+        Insert: { arrival_item_id?: string | null; category_code: 'fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable'; count_unit: string; created_at?: string; id?: string; name: string; product_id?: string | null; report_id?: string | null; requested_by: string; review_note?: string | null; reviewed_at?: string | null; reviewed_by?: string | null; source_type?: 'arrival' | 'order'; spec: string; status?: 'pending' | 'approved' | 'rejected'; store_id: string; task_id?: string | null; task_item_id?: string | null; updated_at?: string };
         Update: Partial<Database['public']['Tables']['product_creation_requests']['Insert']>;
         Relationships: [];
       };
@@ -1000,9 +1000,16 @@ export type Database = {
       };
       task_items: {
         Row: {
+          anomaly_codes?: string[];
+          anomaly_reason_code?: string | null;
+          anomaly_reason_note?: string | null;
+          anomaly_resolved_at?: string | null;
+          anomaly_severity?: 'normal' | 'warning' | 'critical' | null;
           created_at: string;
+          exclude_from_baseline?: boolean;
           id: string;
           is_extra_item: boolean;
+          order_confirmed?: boolean | null;
           product_action_status: 'deletion_requested' | 'deletion_approved' | 'deletion_ignored' | 'archive_requested' | 'archive_approved' | 'archive_ignored' | null;
           product_id: string | null;
           product_snapshot: Json;
@@ -1015,9 +1022,16 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          anomaly_codes?: string[];
+          anomaly_reason_code?: string | null;
+          anomaly_reason_note?: string | null;
+          anomaly_resolved_at?: string | null;
+          anomaly_severity?: 'normal' | 'warning' | 'critical' | null;
           created_at?: string;
+          exclude_from_baseline?: boolean;
           id?: string;
           is_extra_item?: boolean;
+          order_confirmed?: boolean | null;
           product_action_status?: 'deletion_requested' | 'deletion_approved' | 'deletion_ignored' | 'archive_requested' | 'archive_approved' | 'archive_ignored' | null;
           product_id?: string | null;
           product_snapshot: Json;
@@ -1030,9 +1044,16 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          anomaly_codes?: string[];
+          anomaly_reason_code?: string | null;
+          anomaly_reason_note?: string | null;
+          anomaly_resolved_at?: string | null;
+          anomaly_severity?: 'normal' | 'warning' | 'critical' | null;
           created_at?: string;
+          exclude_from_baseline?: boolean;
           id?: string;
           is_extra_item?: boolean;
+          order_confirmed?: boolean | null;
           product_action_status?: 'deletion_requested' | 'deletion_approved' | 'deletion_ignored' | 'archive_requested' | 'archive_approved' | 'archive_ignored' | null;
           product_id?: string | null;
           product_snapshot?: Json;
@@ -1157,6 +1178,11 @@ export type Database = {
           inventory_category_codes: ('fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable')[];
           inventory_recount_only: boolean;
           linked_v2_task_id: string | null;
+          order_default_platform?: 'general' | 'mendian_guanjia' | 'taobao_ecommerce' | 'other';
+          order_review_note?: string | null;
+          order_review_status?: 'pending' | 'confirmed';
+          order_reviewed_at?: string | null;
+          order_reviewed_by?: string | null;
           started_at: string;
           status: 'draft' | 'review' | 'submitted' | 'cancelled';
           store_id: string;
@@ -1172,6 +1198,11 @@ export type Database = {
           inventory_category_codes?: ('fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable')[];
           inventory_recount_only?: boolean;
           linked_v2_task_id?: string | null;
+          order_default_platform?: 'general' | 'mendian_guanjia' | 'taobao_ecommerce' | 'other';
+          order_review_note?: string | null;
+          order_review_status?: 'pending' | 'confirmed';
+          order_reviewed_at?: string | null;
+          order_reviewed_by?: string | null;
           started_at?: string;
           status?: 'draft' | 'review' | 'submitted' | 'cancelled';
           store_id: string;
@@ -1187,6 +1218,11 @@ export type Database = {
           inventory_category_codes?: ('fruit' | 'frozen' | 'other_food' | 'packaging' | 'consumable' | 'non_consumable')[];
           inventory_recount_only?: boolean;
           linked_v2_task_id?: string | null;
+          order_default_platform?: 'general' | 'mendian_guanjia' | 'taobao_ecommerce' | 'other';
+          order_review_note?: string | null;
+          order_review_status?: 'pending' | 'confirmed';
+          order_reviewed_at?: string | null;
+          order_reviewed_by?: string | null;
           started_at?: string;
           status?: 'draft' | 'review' | 'submitted' | 'cancelled';
           store_id?: string;
@@ -1525,11 +1561,12 @@ export type Database = {
       };
       manager_add_product_from_task: {
         Args: {
+          p_category_code?: string;
           p_task_id: string;
           p_name: string;
           p_spec: string;
           p_count_unit: string;
-          p_quantity: number;
+          p_quantity?: number | null;
           p_product_code?: string | null;
           p_note?: string | null;
         };
@@ -1658,6 +1695,114 @@ export type Database = {
           p_store_id: string;
         };
         Returns: string[];
+      };
+      admin_save_ai_vision_config: {
+        Args: {
+          p_clear_all?: boolean;
+          p_clear_vision_api_key?: boolean;
+          p_vision_api_key?: string | null;
+          p_vision_base_url?: string | null;
+          p_vision_model?: string | null;
+        };
+        Returns: Json;
+      };
+      get_procurement_tracking_settings: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_save_procurement_tracking_settings: {
+        Args: {
+          p_auto_penalty_enabled?: boolean;
+          p_default_in_transit_days?: number;
+          p_delay_extension_days?: number;
+          p_max_delay_extensions?: number;
+          p_mendian_guanjia_in_transit_days?: number;
+          p_monthly_penalty_cap?: number;
+        };
+        Returns: Json;
+      };
+      request_order_product_creation: {
+        Args: {
+          p_requests: Json;
+          p_task_id: string;
+        };
+        Returns: Database['public']['Tables']['product_creation_requests']['Row'][];
+      };
+      admin_confirm_order_task: {
+        Args: {
+          p_confirmed_item_ids: string[];
+          p_expected_days?: number | null;
+          p_note?: string | null;
+          p_platform?: string;
+          p_task_id: string;
+        };
+        Returns: Json;
+      };
+      admin_register_in_transit_items: {
+        Args: {
+          p_expected_days?: number | null;
+          p_items: Json;
+          p_ordered_at?: string | null;
+          p_source_platform: string;
+          p_source_type: string;
+          p_store_id: string;
+        };
+        Returns: Json;
+      };
+      refresh_store_in_transit_overdue: {
+        Args: {
+          p_store_id?: string | null;
+        };
+        Returns: Json;
+      };
+      list_store_in_transit_items: {
+        Args: {
+          p_include_resolved?: boolean;
+          p_store_id?: string | null;
+        };
+        Returns: Json;
+      };
+      resolve_overdue_in_transit_item: {
+        Args: {
+          p_action: string;
+          p_item_id: string;
+          p_note?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_review_in_transit_item: {
+        Args: {
+          p_action: string;
+          p_item_id: string;
+          p_note?: string | null;
+        };
+        Returns: Json;
+      };
+      submit_inventory_task_with_resolutions: {
+        Args: {
+          p_archive_item_ids?: string[];
+          p_export_meta?: Json;
+          p_resolutions?: Json;
+          p_task_id: string;
+        };
+        Returns: Json;
+      };
+      admin_list_inventory_accountability: {
+        Args: {
+          p_month?: string | null;
+          p_store_id?: string | null;
+          p_task_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_manage_inventory_accountability: {
+        Args: {
+          p_action: string;
+          p_note?: string | null;
+          p_points?: number | null;
+          p_record_id: string;
+        };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

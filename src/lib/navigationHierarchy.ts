@@ -133,7 +133,7 @@ export function logicalParentPath(pathname: string, role?: UserRole) {
   if (path === '/app/account/about') return '/app/account';
   if (path === '/app/admin/products/correction-task' || /^\/app\/admin\/products\/[^/]+$/.test(path)) return '/app/admin/products';
   if (/^\/app\/admin\/attendance\/[^/]+$/.test(path)) return '/app/admin/attendance';
-  if (path === '/app/admin/arrivals/summary' || /^\/app\/admin\/arrivals\/[^/]+$/.test(path)) return '/app/admin/arrivals';
+  if (path === '/app/admin/arrivals/summary' || path === '/app/admin/arrivals/in-transit' || /^\/app\/admin\/arrivals\/[^/]+$/.test(path)) return '/app/admin/arrivals';
   if (path === '/app/admin/tasks/publish' || path === '/app/admin/task-templates' || /^\/app\/admin\/tasks\/[^/]+$/.test(path)) return '/app/admin/tasks';
   if (/^\/app\/tasks\/[^/]+$/.test(path)) return '/app/tasks';
   if (/^\/app\/payroll-confirmations\/[^/]+$/.test(path)) return '/app/todos';

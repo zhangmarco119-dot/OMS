@@ -18,6 +18,8 @@ import { AdminOvertimeBatchImport } from '../features/payroll/AdminOvertimeBatch
 import { AdminPayrollStatistics } from '../features/payroll/AdminPayrollStatistics';
 import { AdminPayrollCustomItems } from '../features/payroll/AdminPayrollCustomItems';
 import { PayrollCustomItemsEditor } from '../features/payroll/PayrollCustomItemsEditor';
+import { AdminAccountabilitySection } from '../features/procurement/AdminAccountabilitySection';
+import { INVENTORY_PENALTY_ALGORITHM_GUIDE } from '../features/inventory-analytics/anomalyResolution';
 import type { PayrollCustomItem } from '../features/payroll/model';
 import { PayrollStatementView } from '../features/payroll/PayrollStatementView';
 import { defaultPayrollViewAsOf, defaultPayrollViewMonth, payrollMonthEndDate } from '../features/payroll/monthSelection';
@@ -65,7 +67,7 @@ export function AdminPayrollPage() {
     {tab === 'employees' ? <EmployeeRules /> : null}
     {tab === 'performance' ? <PerformanceRules /> : null}
     {tab === 'revenue' ? <RevenueManager /> : null}
-    {tab === 'penalties' ? <PenaltyManager /> : null}
+    {tab === 'penalties' ? <><PenaltyManager /><AdminAccountabilitySection title="库存与到货自动绩效扣分记录" /></> : null}
     {tab === 'overtime' ? <OvertimeManager /> : null}
   </PageShell>;
 }
@@ -559,6 +561,19 @@ function PerformanceRuleExplanation({ form }: { form: ReturnType<typeof defaultP
       <li><b>6. 全勤奖与超勤奖：</b>累计出勤达到设定的全勤奖天数即产生全勤奖，不与绩效金额合并；超过设定的超勤奖天数后，每多出勤 1 天增加 300 元超勤奖。两个标准可分别设置，留空时跟随当月全勤标准。</li>
       <li><b>7. 转正折算：</b>实习期不计绩效和提成；转正当月只按转正后的实际出勤日期占比折算。</li>
     </ol>
+    <div className="mt-4 border-t border-slate-100 pt-3">
+      <h3 className="text-sm font-bold text-slate-900">库存与到货数据失误自动扣分算法（后台静默计入纪律分）</h3>
+      <div className="mt-2 space-y-2.5">
+        {INVENTORY_PENALTY_ALGORITHM_GUIDE.map((section) => (
+          <div className="rounded-xl bg-slate-50/80 p-3" key={section.title}>
+            <p className="text-xs font-bold text-slate-800">{section.title}</p>
+            <ul className="mt-1 space-y-1 text-xs leading-5 text-slate-600">
+              {section.bullets.map((bullet) => <li key={bullet}>• {bullet}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
   </SectionCard>;
 }
 

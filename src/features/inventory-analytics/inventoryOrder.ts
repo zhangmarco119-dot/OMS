@@ -1,10 +1,10 @@
 import { asProductSnapshot, type TaskItemRow } from '../tasks/taskCalculations';
 
-type OrderableItem = Pick<TaskItemRow, 'id' | 'product_id' | 'product_snapshot'> & {
+export type OrderableItem = Pick<TaskItemRow, 'id' | 'product_id' | 'product_snapshot'> & {
   quantity?: number | null;
 };
 
-const isZeroInventoryQuantity = (item: OrderableItem): boolean => (
+export const isZeroInventoryQuantity = (item: Pick<OrderableItem, 'quantity'>): boolean => (
   typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity === 0
 );
 
@@ -26,34 +26,84 @@ export const inventoryItemOrderKey = (item: OrderableItem): string => {
 };
 
 /**
- * Applies a saved default viewing order to any inventory sheet item list.
- * - Priority 1: Items whose key exists in `savedKeys` appear first in their exact user-saved order
- *   (higher priority than the default zero-quantity rule).
- * - Priority 2: Unsaved items with non-zero (or uncounted) quantity appear next in their original order.
- * - Priority 3: Unsaved items with `quantity === 0` are placed at the very bottom in their original order.
+ * Applies the store's shared viewing order to any inventory sheet item list:
+ * - Upper zone (zone 0): All non-zero (or uncounted) items PLUS any item explicitly
+ *   manually dragged (`pinnedKeys`), ordered by saved relative `orderedKeys` then original index.
+ * - Bottom zone (zone 1): All other untouched items whose current `quantity === 0`,
+ *   automatically placed at the bottom in their saved/original relative order.
  */
 export const applyInventoryViewOrder = <T extends OrderableItem>(
   items: T[],
   savedKeys: readonly string[],
+  pinnedKeys: readonly string[] = [],
 ): T[] => {
   if (items.length <= 1) return items;
   const rankMap = new Map<string, number>();
   savedKeys.forEach((key, index) => {
     if (!rankMap.has(key)) rankMap.set(key, index);
   });
+  const pinnedSet = new Set(pinnedKeys);
 
   return items
     .map((item, originalIndex) => {
-      const rank = rankMap.get(inventoryItemOrderKey(item));
+      const key = inventoryItemOrderKey(item);
+      const rank = rankMap.get(key) ?? Number.MAX_SAFE_INTEGER;
+      const sinkToBottom = isZeroInventoryQuantity(item) && !pinnedSet.has(key);
       return {
-        group: rank !== undefined ? 0 : isZeroInventoryQuantity(item) ? 2 : 1,
         item,
         originalIndex,
-        rank: rank ?? Number.MAX_SAFE_INTEGER,
+        rank,
+        zone: sinkToBottom ? 1 : 0,
       };
     })
-    .sort((a, b) => a.group - b.group || a.rank - b.rank || a.originalIndex - b.originalIndex)
+    .sort((a, b) => a.zone - b.zone || a.rank - b.rank || a.originalIndex - b.originalIndex)
     .map((entry) => entry.item);
+};
+
+/**
+ * Updates the set of explicitly manually-positioned (`pinned`) item keys after a drag:
+ * - Normally, dragging an item pins that moved item so its manual placement takes
+ *   higher priority than the default zero-quantity bottom rule.
+ * - Exception: if a zero-quantity item is dragged down into the bottom zero-quantity zone
+ *   (no non-zero item appears after its drop slot, and the item right before it is also
+ *   an unpinned zero-quantity item), unpin it so it naturally belongs to the bottom zone.
+ */
+export const updatePinnedKeysAfterDrag = <T extends OrderableItem>(
+  currentPinnedKeys: readonly string[],
+  currentVisibleItems: readonly T[],
+  fromIndex: number,
+  toIndex: number,
+): string[] => {
+  if (
+    fromIndex === toIndex
+    || fromIndex < 0
+    || toIndex < 0
+    || fromIndex >= currentVisibleItems.length
+    || toIndex >= currentVisibleItems.length
+  ) {
+    return [...currentPinnedKeys];
+  }
+
+  const nextVisible = [...currentVisibleItems];
+  const [movedItem] = nextVisible.splice(fromIndex, 1);
+  nextVisible.splice(toIndex, 0, movedItem);
+  const movedKey = inventoryItemOrderKey(movedItem);
+
+  const pinnedSet = new Set(currentPinnedKeys);
+  const movedIsZero = isZeroInventoryQuantity(movedItem);
+  const hasNonZeroAfter = nextVisible.slice(toIndex + 1).some((item) => !isZeroInventoryQuantity(item));
+  const prevItem = toIndex > 0 ? nextVisible[toIndex - 1] : null;
+  const prevIsUnpinnedZero = Boolean(
+    prevItem && isZeroInventoryQuantity(prevItem) && !pinnedSet.has(inventoryItemOrderKey(prevItem)),
+  );
+
+  if (movedIsZero && !hasNonZeroAfter && prevIsUnpinnedZero) {
+    pinnedSet.delete(movedKey);
+  } else {
+    pinnedSet.add(movedKey);
+  }
+
+  return [...pinnedSet];
 };
 
 /**

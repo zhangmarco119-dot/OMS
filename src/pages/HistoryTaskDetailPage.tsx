@@ -14,7 +14,7 @@ import {
   matchesInventoryStatusFilter,
   type InventoryStatusFilterKey,
 } from '../features/inventory-analytics/inventoryStatusFilter';
-import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
+import { applyInventoryViewOrder } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
 import { useInventoryViewOrder } from '../features/inventory-analytics/useInventoryViewOrder';
@@ -152,10 +152,10 @@ export function HistoryTaskDetailPage() {
       }
     }
     return {
-      activeOrderedItems: applyInventoryViewOrder(active, viewOrder.orderedKeys),
+      activeOrderedItems: applyInventoryViewOrder(active, viewOrder.orderedKeys, viewOrder.pinnedKeys),
       resolvedLifecycleItems: resolved,
     };
-  }, [isInventory, view?.detail.items, viewOrder.orderedKeys]);
+  }, [isInventory, view?.detail.items, viewOrder.orderedKeys, viewOrder.pinnedKeys]);
 
   const statusFilterOptions = useMemo(() => {
     if (!isInventory || !showAdminAlerts || !view) return [];
@@ -176,13 +176,12 @@ export function HistoryTaskDetailPage() {
   }), [activeStatusFilter, inventoryInsights.insightsByItemId, resolvedLifecycleItems, showAdminAlerts]);
 
   const visibleActiveIds = useMemo(() => visibleActiveItems.map((item) => item.id), [visibleActiveItems]);
-  const visibleActiveOrderKeys = useMemo(() => visibleActiveItems.map(inventoryItemOrderKey), [visibleActiveItems]);
 
   const dragReorder = useLongPressReorder({
     enabled: Boolean(isInventory && visibleActiveItems.length > 1),
     itemIds: visibleActiveIds,
     onReorder: (fromIndex, toIndex) => {
-      viewOrder.reorderVisibleKeys(visibleActiveOrderKeys, fromIndex, toIndex);
+      viewOrder.reorderVisibleItems(visibleActiveItems, fromIndex, toIndex);
     },
   });
 

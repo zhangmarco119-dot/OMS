@@ -1,6 +1,12 @@
 import { asProductSnapshot, type TaskItemRow } from '../tasks/taskCalculations';
 
-type OrderableItem = Pick<TaskItemRow, 'id' | 'product_id' | 'product_snapshot'>;
+type OrderableItem = Pick<TaskItemRow, 'id' | 'product_id' | 'product_snapshot'> & {
+  quantity?: number | null;
+};
+
+const isZeroInventoryQuantity = (item: OrderableItem): boolean => (
+  typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity === 0
+);
 
 const normalizeName = (value: string | null | undefined) => (value ?? '')
   .normalize('NFKC')
@@ -21,26 +27,32 @@ export const inventoryItemOrderKey = (item: OrderableItem): string => {
 
 /**
  * Applies a saved default viewing order to any inventory sheet item list.
- * - Items whose key exists in `savedKeys` appear first in their exact saved relative order.
- * - Newly added or previously unseen items remain in their original relative order after known items.
+ * - Priority 1: Items whose key exists in `savedKeys` appear first in their exact user-saved order
+ *   (higher priority than the default zero-quantity rule).
+ * - Priority 2: Unsaved items with non-zero (or uncounted) quantity appear next in their original order.
+ * - Priority 3: Unsaved items with `quantity === 0` are placed at the very bottom in their original order.
  */
 export const applyInventoryViewOrder = <T extends OrderableItem>(
   items: T[],
   savedKeys: readonly string[],
 ): T[] => {
-  if (savedKeys.length === 0 || items.length <= 1) return items;
+  if (items.length <= 1) return items;
   const rankMap = new Map<string, number>();
   savedKeys.forEach((key, index) => {
     if (!rankMap.has(key)) rankMap.set(key, index);
   });
 
   return items
-    .map((item, originalIndex) => ({
-      item,
-      originalIndex,
-      rank: rankMap.get(inventoryItemOrderKey(item)) ?? Number.MAX_SAFE_INTEGER,
-    }))
-    .sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex)
+    .map((item, originalIndex) => {
+      const rank = rankMap.get(inventoryItemOrderKey(item));
+      return {
+        group: rank !== undefined ? 0 : isZeroInventoryQuantity(item) ? 2 : 1,
+        item,
+        originalIndex,
+        rank: rank ?? Number.MAX_SAFE_INTEGER,
+      };
+    })
+    .sort((a, b) => a.group - b.group || a.rank - b.rank || a.originalIndex - b.originalIndex)
     .map((entry) => entry.item);
 };
 

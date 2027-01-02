@@ -144,3 +144,76 @@ it('smart-merges consecutive duplicate arrival logs by default, expands raw time
   fireEvent.click(screen.getByRole('button', { name: '智能合并' }));
   expect(screen.getAllByText('到货 · ARR-20270102-00000191')).toHaveLength(4);
 });
+
+it('automatically fetches follow-up cursor pages when a full batch heavily collapses under smart merge', async () => {
+  // Batch 1: 80 consecutive edits of the exact same arrival report -> collapses into 1 card!
+  const batch1 = Array.from({ length: 80 }, (_, index) => ({
+    actor_employment_type_snapshot: 'full_time' as const,
+    actor_id: 'staff-xie',
+    actor_name_snapshot: '谢中旭',
+    actor_role_snapshot: 'staff' as const,
+    actor_username_snapshot: 'xie',
+    entity_id: 'arr-heavy',
+    entity_type: 'arrival_reports',
+    id: `heavy-${index}`,
+    metadata: { afterStatus: 'draft', beforeStatus: 'draft', storeName: '五道口店' },
+    module: 'arrival',
+    occurred_at: new Date(Date.UTC(2027, 0, 2, 7, 45, 59 - (index % 55)) - Math.floor(index / 55) * 60_000).toISOString(),
+    operation: 'updated' as const,
+    store_id: 'store-1',
+    summary: 'ARR-20270102-HEAVY',
+  }));
+  const batch2 = [
+    {
+      actor_employment_type_snapshot: 'full_time' as const,
+      actor_id: 'manager-1',
+      actor_name_snapshot: '李店长',
+      actor_role_snapshot: 'manager' as const,
+      actor_username_snapshot: 'mgr',
+      entity_id: 'task-next',
+      entity_type: 'v2_tasks',
+      id: 'next-page-item',
+      metadata: { storeName: '五道口店' },
+      module: 'task',
+      occurred_at: '2027-01-02T06:00:00Z',
+      operation: 'created' as const,
+      store_id: 'store-1',
+      summary: '早班卫生检查',
+    },
+  ];
+
+  vi.mocked(loadOperationLogs)
+    .mockResolvedValueOnce({
+      hasMore: true,
+      items: batch1,
+      nextCursor: { id: 'heavy-79', occurredAt: batch1[79].occurred_at },
+      rawCount: 80,
+      total: 81,
+    })
+    .mockResolvedValueOnce({
+      hasMore: false,
+      items: batch2,
+      nextCursor: null,
+      rawCount: 1,
+      total: 81,
+    });
+
+  render(<MemoryRouter><AdminOperationLogsPage /></MemoryRouter>);
+
+  // Even without clicking "加载更多", the second page's distinct task log is already auto-loaded!
+  expect(await screen.findByText('任务 · 早班卫生检查')).toBeVisible();
+  expect(screen.getByText('共 80 次')).toBeVisible();
+  expect(loadOperationLogs).toHaveBeenCalledTimes(2);
+  expect(loadOperationLogs).toHaveBeenNthCalledWith(
+    1,
+    expect.anything(),
+    expect.objectContaining({ limit: 80 }),
+    0,
+  );
+  expect(loadOperationLogs).toHaveBeenNthCalledWith(
+    2,
+    expect.anything(),
+    expect.objectContaining({ limit: 80 }),
+    { cursor: { id: 'heavy-79', occurredAt: batch1[79].occurred_at }, offset: 80 },
+  );
+});

@@ -352,6 +352,26 @@ const inferDatePreset = (startDate: string, endDate: string, today: string): Dat
 
 const LOGS_CACHE_STALE_MS = 15_000;
 const ACTORS_CACHE_STALE_MS = 5 * 60_000;
+const RAW_PAGE_LIMIT = 30;
+const SMART_MERGE_PAGE_LIMIT = 80;
+const TARGET_INITIAL_MERGED_CARDS = 20;
+const TARGET_MORE_MERGED_CARDS = 15;
+const MAX_AUTO_FILL_BATCHES = 3;
+
+const countMergedCardsByDay = (rows: readonly OperationLog[]) => {
+  const byDate = new Map<string, OperationLog[]>();
+  for (const row of rows) {
+    const dateKey = chinaIsoDateOf(row.occurred_at);
+    const list = byDate.get(dateKey);
+    if (list) list.push(row);
+    else byDate.set(dateKey, [row]);
+  }
+  let totalCards = 0;
+  for (const dayRows of byDate.values()) {
+    totalCards += mergeConsecutiveOperationLogs(dayRows, { labelResolver: actionLabel }).length;
+  }
+  return totalCards;
+};
 
 export function AdminOperationLogsPage() {
   const auth = useAuth();
@@ -410,8 +430,11 @@ export function AdminOperationLogsPage() {
   const rawOffsetRef = useRef(cachedPage?.rawCount ?? 0);
   const nextCursorRef = useRef<OperationLogCursor | null>(cachedPage?.nextCursor ?? null);
   const hasLoadedMoreRef = useRef(false);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const itemsRef = useRef<OperationLog[]>(cachedPage?.items ?? []);
   itemsRef.current = items;
+  const smartMergeRef = useRef(smartMerge);
+  smartMergeRef.current = smartMerge;
 
   const datePreset = inferDatePreset(startDate, endDate, today);
   const excludingSelf = Boolean(auth.profile?.id && excludeActorId === auth.profile.id && !actorId);
@@ -430,11 +453,14 @@ export function AdminOperationLogsPage() {
   const load = useCallback(async (options: { background?: boolean; force?: boolean } = {}) => {
     if (!supabase) { setStatus('error'); return; }
     const { background = false, force = false } = options;
+    const isSmartMerge = smartMergeRef.current;
+    const activeBatchLimit = isSmartMerge ? SMART_MERGE_PAGE_LIMIT : RAW_PAGE_LIMIT;
+    const requestFilters: OperationLogFilters = { ...filters, limit: activeBatchLimit };
 
     // Background polling when user has already paged down: detect new logs without resetting scroll
     if (background && hasLoadedMoreRef.current) {
       try {
-        const latest = await loadOperationLogs(supabase, filters, 0);
+        const latest = await loadOperationLogs(supabase, requestFilters, 0);
         const existingIds = new Set(itemsRef.current.map((r) => r.id));
         const freshCount = latest.items.filter((r) => !existingIds.has(r.id)).length;
         if (freshCount > 0) setPendingNewCount(freshCount);
@@ -472,7 +498,46 @@ export function AdminOperationLogsPage() {
     try {
       const result = await fetchWithCache(
         filterCacheKey,
-        () => loadOperationLogs(supabase!, filters, 0),
+        async (): Promise<OperationLogPageResult> => {
+          const first = await loadOperationLogs(supabase!, requestFilters, 0);
+          if (!isSmartMerge) return first;
+
+          let combined = first.items;
+          let totalRaw = first.rawCount;
+          let totalCount = first.total;
+          let cursor = first.nextCursor ?? null;
+          let hasMorePages = first.hasMore ?? first.rawCount < first.total;
+          let lastBatchRaw = first.rawCount;
+          let batches = 1;
+
+          // Auto-fill extra cursor pages when heavy smart-merging collapses a full batch
+          // into too few visible cards, capped at MAX_AUTO_FILL_BATCHES to stay fast.
+          while (
+            hasMorePages
+            && cursor
+            && lastBatchRaw >= activeBatchLimit
+            && batches < MAX_AUTO_FILL_BATCHES
+            && countMergedCardsByDay(combined) < TARGET_INITIAL_MERGED_CARDS
+          ) {
+            const next = await loadOperationLogs(supabase!, requestFilters, { cursor, offset: totalRaw });
+            batches += 1;
+            lastBatchRaw = next.rawCount;
+            totalRaw += next.rawCount;
+            if (next.total > totalCount) totalCount = next.total;
+            combined = uniqueOperationLogs([...combined, ...next.items]);
+            cursor = next.nextCursor ?? null;
+            hasMorePages = next.hasMore ?? (next.rawCount >= activeBatchLimit && totalRaw < totalCount);
+            if (next.rawCount === 0) break;
+          }
+
+          return {
+            hasMore: hasMorePages,
+            items: combined,
+            nextCursor: cursor,
+            rawCount: totalRaw,
+            total: totalCount,
+          };
+        },
         { force, staleTimeMs: LOGS_CACHE_STALE_MS },
       );
       if (generation !== loadGenerationRef.current) return;
@@ -593,29 +658,61 @@ export function AdminOperationLogsPage() {
     void load({ force: true });
   };
 
-  const more = async () => {
+  const more = useCallback(async () => {
     if (!supabase || loadingMoreRef.current) return;
-    const offset = rawOffsetRef.current;
-    const cursor = nextCursorRef.current;
+    let offset = rawOffsetRef.current;
+    let cursor = nextCursorRef.current;
     const generation = loadGenerationRef.current;
+    const isSmartMerge = smartMergeRef.current;
+    const activeBatchLimit = isSmartMerge ? SMART_MERGE_PAGE_LIMIT : RAW_PAGE_LIMIT;
+    const requestFilters: OperationLogFilters = { ...filters, limit: activeBatchLimit };
+    const baselineCards = isSmartMerge ? countMergedCardsByDay(itemsRef.current) : itemsRef.current.length;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const result = await loadOperationLogs(
-        supabase,
-        filters,
-        cursor ? { cursor, offset } : offset,
-      );
+      let combined = itemsRef.current;
+      let latestTotal = total;
+      let nextHasMore = false;
+      let batches = 0;
+
+      do {
+        const result = await loadOperationLogs(
+          supabase,
+          requestFilters,
+          cursor ? { cursor, offset } : offset,
+        );
+        if (generation !== loadGenerationRef.current) return;
+        batches += 1;
+        offset += result.rawCount;
+        cursor = result.nextCursor ?? null;
+        combined = uniqueOperationLogs([...combined, ...result.items]);
+        if (result.total > latestTotal) latestTotal = result.total;
+        nextHasMore = result.hasMore ?? offset < latestTotal;
+
+        const gainedCards = isSmartMerge
+          ? countMergedCardsByDay(combined) - baselineCards
+          : combined.length - baselineCards;
+        if (
+          !isSmartMerge
+          || !nextHasMore
+          || !cursor
+          || result.rawCount < activeBatchLimit
+          || gainedCards >= TARGET_MORE_MERGED_CARDS
+          || batches >= MAX_AUTO_FILL_BATCHES
+        ) {
+          break;
+        }
+      } while (batches < MAX_AUTO_FILL_BATCHES);
+
       if (generation !== loadGenerationRef.current) return;
-      const nextOffset = offset + result.rawCount;
-      rawOffsetRef.current = nextOffset;
-      nextCursorRef.current = result.nextCursor ?? null;
+      rawOffsetRef.current = offset;
+      nextCursorRef.current = cursor;
       hasLoadedMoreRef.current = true;
-      setItems((current) => uniqueOperationLogs([...current, ...result.items]));
-      setRawOffset(nextOffset);
-      if (result.total > total) setTotal(result.total);
-      setHasMore(result.hasMore ?? nextOffset < result.total);
+      setItems(combined);
+      setRawOffset(offset);
+      setTotal(latestTotal);
+      setHasMore(nextHasMore);
     } catch (err) {
       if (generation === loadGenerationRef.current) {
         setLoadMoreError(err instanceof Error ? err.message : '加载更多失败，请重试。');
@@ -624,7 +721,7 @@ export function AdminOperationLogsPage() {
       loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  };
+  }, [filters, total]);
 
   // Group logs by China calendar date and optionally smart-merge consecutive repeated entries
   const groupedDays = useMemo(() => {
@@ -706,6 +803,24 @@ export function AdminOperationLogsPage() {
   }, [actorId, actors, auth.availableStores, datePreset, endDate, excludeActorId, excludingSelf, module, operation, setActorId, setEndDate, setExcludeActorId, setModule, setOperation, setStartDate, setStoreId, startDate, storeId]);
 
   const canLoadMore = hasMore || rawOffset < total;
+
+  // Seamless auto-load when scrolling near the bottom of the timeline
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !canLoadMore || status !== 'ready' || loadingMore || loadMoreError || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void more();
+        }
+      },
+      { rootMargin: '280px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [canLoadMore, loadMoreError, loadingMore, more, status]);
 
   return (
     <PageShell backTo="/app/workbench" contentGapClassName="gap-2.5" eyebrow="门店运营系统 · 管理员" title="操作日志">
@@ -1209,14 +1324,17 @@ export function AdminOperationLogsPage() {
           ) : null}
 
           {canLoadMore ? (
-            <button
-              className="ui-button-secondary w-full"
-              disabled={loadingMore}
-              onClick={(event) => { event.currentTarget.blur(); void more(); }}
-              type="button"
-            >
-              {loadingMore ? '正在加载更多…' : '加载更多'}
-            </button>
+            <div className="space-y-1">
+              <div aria-hidden="true" className="h-1 w-full" ref={loadMoreSentinelRef} />
+              <button
+                className="ui-button-secondary w-full"
+                disabled={loadingMore}
+                onClick={(event) => { event.currentTarget.blur(); void more(); }}
+                type="button"
+              >
+                {loadingMore ? '正在加载更多…' : '加载更多'}
+              </button>
+            </div>
           ) : items.length > 0 ? (
             <p className="py-2 text-center text-[11px] text-slate-400">已显示全部 {items.length} 条记录</p>
           ) : null}

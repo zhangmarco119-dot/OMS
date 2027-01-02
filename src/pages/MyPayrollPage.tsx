@@ -12,7 +12,7 @@ import { useAuth } from '../features/auth/AuthContext';
 import { PayrollEstimateView } from '../features/payroll/PayrollEstimateView';
 import { PayrollStatementView } from '../features/payroll/PayrollStatementView';
 import { PayrollReferenceWatermark } from '../features/payroll/PayrollReferenceWatermark';
-import { payrollMonthEndDate } from '../features/payroll/monthSelection';
+import { defaultPayrollViewMonth, payrollMonthEndDate } from '../features/payroll/monthSelection';
 import { formatMoney, todayInChina, type PayrollEstimate } from '../features/payroll/model';
 import { fetchWithCache, getCachedQuery, invalidateQueryCache } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
@@ -57,7 +57,7 @@ export function MyPayrollPage() {
 function EstimatePanel() {
   const auth = useAuth();
   const profileId = auth.profile?.id;
-  const [month, setMonth] = useRememberedPageState('estimate-month', currentMonth());
+  const [month, setMonth] = useRememberedPageState('estimate-month', defaultPayrollViewMonth(todayInChina()));
   const asOf = useMemo(() => payrollMonthEndDate(month, todayInChina()), [month]);
   const estimateCacheKey = profileId ? `my-payroll-estimate:${profileId}:${asOf}` : '';
   const cachedSettings = getCachedQuery<PayrollVisibilitySettings>('payroll-visibility-settings') ?? null;
@@ -98,8 +98,13 @@ function EstimatePanel() {
   }, [asOf, estimateCacheKey, month, profileId]);
   useEffect(() => { void load(false); }, [load]);
   const historyEnabled = Boolean(settings?.historyOpenNow && settings.historyMonths > 0);
+  const minMonth = historyEnabled && settings ? shiftMonth(currentMonth(), -settings.historyMonths) : currentMonth();
+  useEffect(() => {
+    if (!settings) return;
+    if (month < minMonth) setMonth(minMonth);
+  }, [minMonth, month, setMonth, settings]);
   return <>
-    <div className="ui-card p-3"><MonthPicker disabled={!settings} label="查看月份" maxMonth={currentMonth()} minMonth={historyEnabled && settings ? shiftMonth(currentMonth(), -settings.historyMonths) : currentMonth()} onChange={setMonth} value={month} /></div>
+    <div className="ui-card p-3"><MonthPicker disabled={!settings} label="查看月份" maxMonth={currentMonth()} minMonth={minMonth} onChange={setMonth} value={month < minMonth ? minMonth : month} /></div>
     {status === 'loading' ? <div className="space-y-2.5" role="status" aria-label="正在计算所选月份的预估工资"><SkeletonCard lines={3} /><SkeletonCard lines={4} /></div> : null}
     {status === 'error' ? <ErrorState message={message} onRetry={() => void load(true)} /> : null}
     {status === 'ready' && estimate ? <PayrollReferenceWatermark><PayrollEstimateView estimate={estimate} showAwardRules={false} /></PayrollReferenceWatermark> : null}

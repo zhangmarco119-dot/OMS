@@ -13,7 +13,7 @@ import { SectionCard, SectionHeader } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { renderTaxCardImageBlob } from '../features/tax-accounting/taxCardImage';
 import { TaxSalaryEditor } from '../features/tax-accounting/TaxSalaryEditor';
-import { payrollMonthEndDate } from '../features/payroll/monthSelection';
+import { defaultPayrollViewMonth, payrollMonthEndDate } from '../features/payroll/monthSelection';
 import { todayInChina } from '../features/payroll/model';
 import { canShareImageFiles, isAndroidAppBridgeAvailable, saveBlobImage, shareBlobImage } from '../lib/saveImageToGallery';
 import { supabase } from '../lib/supabase';
@@ -48,11 +48,6 @@ type PersonEditor = Omit<SaveTaxPersonInput, 'bankCardNumber' | 'bankName' | 'co
   salaryMode: SalaryMode;
 };
 
-const currentMonth = () => new Intl.DateTimeFormat('sv-SE', {
-  timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: '2-digit',
-}).format(new Date());
 const money = (value: number | null | undefined) => value == null ? '待填写' : `¥${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const roleLabel = (role: string, employmentType: string) => employmentType === 'part_time' ? '兼职' : role === 'manager' ? '店长' : '员工';
 const realTimeSalaryAmount = (data: TaxAccountingData | null, profileId: string | null) => {
@@ -82,7 +77,7 @@ export function AdminTaxAccountingPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [rememberedTab, setRememberedTab] = useRememberedPageState<Tab>('tab', 'reports');
-  const [rememberedMonth, setRememberedMonth] = useRememberedPageState('month', currentMonth());
+  const [rememberedMonth, setRememberedMonth] = useRememberedPageState('month', defaultPayrollViewMonth(todayInChina()));
   const tab = (['reports','people','taxes','accounting'].includes(params.get('tab') ?? '') ? params.get('tab') : rememberedTab) as Tab;
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get('month') ?? '') ? params.get('month')! : rememberedMonth;
   const setTab = (value: Tab) => { setRememberedTab(value); const next = new URLSearchParams(params); next.set('tab', value); next.set('month', month); next.delete('salary'); setParams(next, { replace: true }); };

@@ -8,6 +8,12 @@ import { SectionCard } from '../components/ui/Surface';
 import { useAuth } from '../features/auth/AuthContext';
 import { loadSubmittedTaskDetailView, type HistoryTask } from '../features/history/historyService';
 import { InventoryItemDetailModal } from '../features/inventory-analytics/InventoryItemDetailModal';
+import { InventoryStatusFilterBar } from '../features/inventory-analytics/InventoryStatusFilterBar';
+import {
+  buildInventoryStatusFilterOptions,
+  matchesInventoryStatusFilter,
+  type InventoryStatusFilterKey,
+} from '../features/inventory-analytics/inventoryStatusFilter';
 import { applyInventoryViewOrder, inventoryItemOrderKey } from '../features/inventory-analytics/inventoryOrder';
 import { formatCompactQty } from '../features/inventory-analytics/unitConversion';
 import { useInventoryPeriodInsights } from '../features/inventory-analytics/useInventoryPeriodInsights';
@@ -47,7 +53,7 @@ export function HistoryTaskDetailPage() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const [onlyAnomalies, setOnlyAnomalies] = useState(false);
+  const [activeStatusFilter, setActiveStatusFilter] = useState<InventoryStatusFilterKey | null>(null);
 
   const isAdmin = auth.profile?.role === 'admin';
   const isInventory = view?.detail.task.task_type === 'inventory';
@@ -151,17 +157,23 @@ export function HistoryTaskDetailPage() {
     };
   }, [isInventory, view?.detail.items, viewOrder.orderedKeys]);
 
+  const statusFilterOptions = useMemo(() => {
+    if (!isInventory || !showAdminAlerts || !view) return [];
+    return buildInventoryStatusFilterOptions(
+      view.detail.items.map((item) => item.id),
+      inventoryInsights.insightsByItemId,
+    );
+  }, [inventoryInsights.insightsByItemId, isInventory, showAdminAlerts, view]);
+
   const visibleActiveItems = useMemo(() => activeOrderedItems.filter((item) => {
-    if (!onlyAnomalies || !showAdminAlerts) return true;
-    const diag = inventoryInsights.insightsByItemId[item.id]?.diagnosis;
-    return diag ? diag.severity !== 'normal' : false;
-  }), [activeOrderedItems, inventoryInsights.insightsByItemId, onlyAnomalies, showAdminAlerts]);
+    if (!activeStatusFilter || !showAdminAlerts) return true;
+    return matchesInventoryStatusFilter(inventoryInsights.insightsByItemId[item.id], activeStatusFilter);
+  }), [activeOrderedItems, activeStatusFilter, inventoryInsights.insightsByItemId, showAdminAlerts]);
 
   const visibleResolvedItems = useMemo(() => resolvedLifecycleItems.filter((item) => {
-    if (!onlyAnomalies || !showAdminAlerts) return true;
-    const diag = inventoryInsights.insightsByItemId[item.id]?.diagnosis;
-    return diag ? diag.severity !== 'normal' : false;
-  }), [inventoryInsights.insightsByItemId, onlyAnomalies, resolvedLifecycleItems, showAdminAlerts]);
+    if (!activeStatusFilter || !showAdminAlerts) return true;
+    return matchesInventoryStatusFilter(inventoryInsights.insightsByItemId[item.id], activeStatusFilter);
+  }), [activeStatusFilter, inventoryInsights.insightsByItemId, resolvedLifecycleItems, showAdminAlerts]);
 
   const visibleActiveIds = useMemo(() => visibleActiveItems.map((item) => item.id), [visibleActiveItems]);
   const visibleActiveOrderKeys = useMemo(() => visibleActiveItems.map(inventoryItemOrderKey), [visibleActiveItems]);
@@ -209,35 +221,30 @@ export function HistoryTaskDetailPage() {
       </SectionCard>
 
       <SectionCard className="p-3 sm:p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-brand-700" />
-            <h2 className="font-bold text-slate-900">货品明细</h2>
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <FileSpreadsheet className="h-5 w-5 shrink-0 text-brand-700" />
+            <h2 className="shrink-0 font-bold text-slate-900">货品明细</h2>
             {isInventory ? (
-              <span className="text-[11px] text-slate-400">
+              <span className="truncate text-[11px] text-slate-400">
                 {dragReorder.isDragging ? '上下拖动调整顺序，松手保存' : `长按拖动调序${inventoryInsights.context ? ` · 点击看详情${isAdmin ? '与AI分析' : ''}` : ''}`}
               </span>
             ) : null}
           </div>
-          {showAdminAlerts && anomalyTotal > 0 ? (
-            <div className="flex items-center gap-1.5">
-              <button
-                className={`min-h-7 rounded-full px-2.5 text-xs font-bold ${!onlyAnomalies ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
-                onClick={() => setOnlyAnomalies(false)}
-                type="button"
-              >
-                全部({view.detail.items.length})
-              </button>
-              <button
-                className={`min-h-7 rounded-full px-2.5 text-xs font-bold ${onlyAnomalies ? 'bg-red-600 text-white' : 'bg-red-50 text-red-700 ring-1 ring-red-200'}`}
-                onClick={() => setOnlyAnomalies(true)}
-                type="button"
-              >
-                异常({anomalyTotal})
-              </button>
-            </div>
+          {isInventory && activeStatusFilter ? (
+            <span className="shrink-0 text-[11px] font-semibold tabular-nums text-slate-500">
+              显示 {visibleActiveItems.length + visibleResolvedItems.length} / {view.detail.items.length} 项
+            </span>
           ) : null}
         </div>
+        {isInventory && showAdminAlerts && statusFilterOptions.length > 0 ? (
+          <InventoryStatusFilterBar
+            activeStatus={activeStatusFilter}
+            onSelectStatus={setActiveStatusFilter}
+            options={statusFilterOptions}
+            totalCount={view.detail.items.length}
+          />
+        ) : null}
         <div className="space-y-2" style={isInventory ? { WebkitTouchCallout: 'none' } : undefined}>
           {visibleActiveItems.map((item, activeIndex) => {
             const snapshot = asProductSnapshot(item.product_snapshot);
@@ -278,9 +285,18 @@ export function HistoryTaskDetailPage() {
                     {stats ? (
                       <span className="mt-0.5 block text-[11px] leading-4 tabular-nums">
                         {itemHasAlert && diag?.primaryShortLabel ? (
-                          <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
+                          <button
+                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none transition hover:opacity-80 ${diag.severity === 'critical' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const primaryCode = diag.flags.find((f) => f.severity === 'critical')?.code ?? diag.flags[0]?.code ?? null;
+                              if (primaryCode) setActiveStatusFilter((curr) => (curr === primaryCode ? null : primaryCode));
+                            }}
+                            title="点击仅查看此状态的货品"
+                            type="button"
+                          >
                             {diag.primaryShortLabel}
-                          </span>
+                          </button>
                         ) : stats.dailyConsumption !== null ? (
                           <span className={diag?.isLowStock ? 'font-semibold text-amber-700' : 'text-slate-500'}>
                             日均{formatCompactQty(stats.dailyConsumption, 1)}{stats.estimatedDaysLeft !== null ? ` · 余${formatCompactQty(stats.estimatedDaysLeft, 1)}天` : ''}
@@ -314,7 +330,7 @@ export function HistoryTaskDetailPage() {
               </article>
             </div>;
           })}
-          {visibleResolvedItems.length > 0 && !onlyAnomalies ? (
+          {visibleResolvedItems.length > 0 && !activeStatusFilter ? (
             <div className="mb-2 mt-3 rounded-lg bg-slate-200/80 px-3 py-2 text-xs font-bold text-slate-700">
               以下为本次点货中已确认归档或删除的货品（{lifecycleItemCount}）
             </div>

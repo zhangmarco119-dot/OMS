@@ -257,6 +257,50 @@ export async function loadPayrollDeductionItems(client: Client, profileId: strin
   return Array.isArray(data) ? data.map(parseDeductionItem) : [];
 }
 
+export interface PayrollWorkHourRecord {
+  approvedHourlyRate: number | null;
+  hours: number;
+  id: string;
+  overtimeDate: string;
+  reason: string;
+  reviewNote: string | null;
+  storeId: string;
+  storeName: string | null;
+}
+
+export async function loadPayrollApprovedWorkHours(
+  client: Client,
+  profileId: string,
+  from: string,
+  to: string,
+): Promise<PayrollWorkHourRecord[]> {
+  if (!client || typeof client.from !== 'function' || !profileId) return [];
+  const [{ data, error }, storesResult] = await Promise.all([
+    client
+      .from('payroll_overtime_requests')
+      .select('id, overtime_date, hours, approved_hourly_rate, reason, review_note, store_id')
+      .eq('profile_id', profileId)
+      .eq('status', 'approved')
+      .gte('overtime_date', from)
+      .lte('overtime_date', to)
+      .order('overtime_date', { ascending: true })
+      .order('created_at', { ascending: true }),
+    client.from('stores').select('id, name'),
+  ]);
+  if (error) throw new Error(error.message || '暂时无法加载工时明细记录。');
+  const storeNames = new Map((storesResult.data ?? []).map((row) => [row.id, row.name]));
+  return (data ?? []).map((row) => ({
+    approvedHourlyRate: row.approved_hourly_rate == null ? null : Number(row.approved_hourly_rate),
+    hours: Number(row.hours) || 0,
+    id: row.id,
+    overtimeDate: row.overtime_date,
+    reason: row.reason ?? '',
+    reviewNote: row.review_note ?? null,
+    storeId: row.store_id,
+    storeName: storeNames.get(row.store_id) ?? null,
+  }));
+}
+
 export interface PayrollPayslip extends Omit<PayrollPayslipRow, 'estimate_snapshot'> {
   estimate: PayrollEstimate;
 }
